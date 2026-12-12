@@ -9,6 +9,7 @@ import {
   type SavedSong,
   type VideoAnalysis,
 } from '../data/songbook'
+import { capoShape } from '../audio/chordRecognition'
 import { analysisProjection, sameRecording } from '../audio/analysisAdapter'
 import type { ResultEnvelope } from '../audio/analysisV1'
 import { AudioAnalysisPanel } from './AudioAnalysisPanel'
@@ -26,13 +27,13 @@ import { useClockPosition } from './useYouTubeClock'
 import { revealInPane } from './revealInPane'
 import { SongTransport, SongVideo } from './SongPlayback'
 import { ChordDiagram } from './ChordDiagram'
+import { ChordChart } from './ChordChart'
 import { ChordRunway } from './ChordRunway'
 import { TabBlock } from './TabBlock'
 import { LyricsSheet } from './LyricsSheet'
 import { lyricRows, parseLyrics, type SongLyrics } from '../data/lyrics'
 import type { TimedChord } from '../data/songSync'
 import type { VideoClock } from './useYouTubeClock'
-import { YouTubeAnalysisPanel } from './YouTubeAnalysisPanel'
 import { resolveChord } from '../data/chordEngine'
 import {
   chordAt,
@@ -43,7 +44,15 @@ import {
   validSyncTimes,
 } from '../data/songSync'
 
+export interface SessionAudio {
+  analysis: SavedAudioAnalysis
+  audio: Blob
+  guitarAudio?: Blob
+}
+
 interface Props {
+  cachedAudio?: SessionAudio
+  onAudio: (audio: SessionAudio) => void
   song: SavedSong
   initialFile?: File
   onBack: () => void
@@ -61,6 +70,8 @@ interface Props {
  */
 export function SongbookPlayer({
   song,
+  cachedAudio,
+  onAudio,
   initialFile,
   onBack,
   onEdit,
@@ -79,21 +90,14 @@ export function SongbookPlayer({
   const sheetRef = useRef<HTMLDivElement>(null)
   const [analyzing, setAnalyzing] = useState(false)
   const [focusLyrics, setFocusLyrics] = useState(false)
-  // The pasted sheet is the play-along; lyrics & chords is the secondary read.
+  // Without a pasted sheet the first view is the detected chart.
   const [sheetView, setSheetView] = useState<'sheet' | 'lyrics'>('sheet')
   const [timingLyrics, setTimingLyrics] = useState(false)
-  const [sessionAnalysis, setSessionAnalysis] = useState<
-    SavedAudioAnalysis | undefined
-  >()
-  const [sessionAudio, setSessionAudio] = useState<{
-    hash: string
-    audio: Blob
-    guitarAudio?: Blob
-  } | null>(null)
+  const [sessionAudio, setSessionAudio] = useState(cachedAudio)
   const [analysisSaveError, setAnalysisSaveError] = useState<string | null>(
     null,
   )
-  const rich = sessionAnalysis ?? song.audioAnalysis
+  const rich = sessionAudio?.analysis ?? song.audioAnalysis
   const sourceFits =
     rich?.source.kind === 'youtube'
       ? rich.source.videoId === song.youtubeId
@@ -201,12 +205,12 @@ export function SongbookPlayer({
     (sourceFits &&
       supportsAutomaticAlignment(rich.analysis.engineVersion) &&
       rich.sequenceKey === analysisSequenceKey(steps) &&
-      sessionAudio?.hash === rich.pcmSha256)
+      sessionAudio?.analysis.pcmSha256 === rich.pcmSha256)
   const syncTimes =
     validSyncTimes(song.syncTimes, steps.length) &&
     (!rich || !song.audioAnalysis || sameRecording(song.audioAnalysis, rich)) &&
     (!analysisSaveError || song.syncSource !== 'automatic') &&
-    (!rich || sessionAudio?.hash === rich.pcmSha256) &&
+    (!rich || sessionAudio?.analysis.pcmSha256 === rich.pcmSha256) &&
     (song.syncSource !== 'automatic' || richTimingCurrent)
       ? song.syncTimes
       : null
@@ -232,12 +236,15 @@ export function SongbookPlayer({
         : (analysis?.duration ?? audioDuration ?? Number.POSITIVE_INFINITY)
 
   // What sounds when: the synced sheet if we have it, else what was heard.
-  const timedChords = useMemo(() => {
+  const originalChords = useMemo(() => {
     const chords = !analysis
       ? []
       : syncTimes
         ? sheetChords(steps, syncTimes, sheetEnd)
         : analysis.chords.filter((chord) => chord.label !== 'N')
+    // The simplified progression already has its own rests. Intersecting it
+    // with every short raw detection would fragment the chart again.
+    if (!syncTimes) return rich?.progression ?? chords
     if (!rich) return chords
     return chords.flatMap((chord) =>
       rich.analysis.harmony.flatMap((event) => {
@@ -248,6 +255,22 @@ export function SongbookPlayer({
       }),
     )
   }, [analysis, syncTimes, steps, sheetEnd, rich])
+
+  const fret = song.chartCapo ?? 0
+  const capo =
+    !steps.length && Number.isInteger(fret) && fret >= 0 && fret <= 11
+      ? fret
+      : 0
+  const timedChords = useMemo(
+    () =>
+      capo
+        ? originalChords.map((chord) => ({
+            ...chord,
+            label: capoShape(chord.label, capo),
+          }))
+        : originalChords,
+    [originalChords, capo],
+  )
 
   const now = steps[idx]
   const selectedOnly = Boolean(
@@ -307,12 +330,16 @@ export function SongbookPlayer({
       : undefined
   const comingChord = !followingAudio
     ? undefined
-    : timedChords.find((chord) => chord.start > position)
+    : rich && !playback.ready
+      ? timedChords[0]
+      : timedChords.find((chord) => chord.start > position)
   const heardLabel = !followingAudio
     ? undefined
     : (heardChord ?? comingChord ?? timedChords.at(-1))?.label
   const heardStatus = heardChord
-    ? 'Heard now'
+    ? capo
+      ? 'Play now'
+      : 'Heard now'
     : analysis && position >= analysis.duration - 0.002
       ? 'Finished'
       : position < (timedChords[0]?.start ?? 0)
@@ -637,7 +664,11 @@ export function SongbookPlayer({
         <button className="songbook-back" onClick={onBack}>
           ← Songbook
         </button>
-        <h2 className="player-title">{song.title}</h2>
+        <h2 className="player-title">
+          {song.title === 'Untitled song' && song.youtubeId
+            ? 'YouTube recording'
+            : song.title}
+        </h2>
         {!recording && (
           <button
             className="player-edit"
@@ -655,7 +686,11 @@ export function SongbookPlayer({
             className={`chord-card${highlighted ? ' now' : ''}${!followingAudio && now?.kind === 'notes' ? ' note-step' : ''}${hit ? ' hit' : ''}`}
           >
             <span className="role">
-              {followingAudio ? heardStatus : stepStatus}
+              {followingAudio
+                ? rich && !playback.ready
+                  ? 'First chord'
+                  : heardStatus
+                : stepStatus}
             </span>
             <h2 className="chord-name">{nowName}</h2>
             {!followingAudio && now && (
@@ -670,8 +705,9 @@ export function SongbookPlayer({
             )}
             {nowShape && (
               <p className="recording-help">
-                Suggested fingering · the recording does not reveal string or
-                fret choices.
+                {capo
+                  ? `Capo on fret ${capo} · diagram relative to capo`
+                  : 'Suggested fingering · the recording does not reveal string or fret choices.'}
               </p>
             )}
             {nowShape && (
@@ -727,13 +763,13 @@ export function SongbookPlayer({
       <div className={`player-body${hasPages ? '' : ' no-pages'}`}>
         {hasPages && (
           <div className="songbook-pages">
-            {analysis && steps.length > 0 && !recording && !timingLyrics && (
+            {analysis && !recording && !timingLyrics && !focusLyrics && (
               <div className="sheet-views" aria-label="Song view">
                 <button
                   aria-pressed={sheetView === 'sheet'}
                   onClick={() => setSheetView('sheet')}
                 >
-                  Chord sheet
+                  {steps.length ? 'Chord sheet' : 'Chord chart'}
                 </button>
                 <button
                   aria-pressed={sheetView === 'lyrics'}
@@ -763,6 +799,18 @@ export function SongbookPlayer({
                   </button>
                 </div>
               )}
+            {analysis && !steps.length && sheetView === 'sheet' && (
+              <ChordChart
+                chords={runway.runs}
+                original={originalChords}
+                capo={capo}
+                setCapo={(chartCapo) => onUpdate({ chartCapo })}
+                simplified={Boolean(rich?.progression)}
+                ready={playback.ready}
+                position={position}
+                seek={clock.seek}
+              />
+            )}
             {steps.length > 0 && (
               <div
                 hidden={
@@ -790,11 +838,7 @@ export function SongbookPlayer({
               </div>
             )}
             {analysis && song.youtubeId && (
-              <div
-                hidden={
-                  recording || (steps.length > 0 && sheetView === 'sheet')
-                }
-              >
+              <div hidden={recording || sheetView === 'sheet'}>
                 <LyricsSheet
                   key={analysis.videoId}
                   analysis={analysis}
@@ -816,11 +860,7 @@ export function SongbookPlayer({
               </div>
             )}
             {rich && !song.youtubeId && analysis && (
-              <div
-                hidden={
-                  recording || (steps.length > 0 && sheetView === 'sheet')
-                }
-              >
+              <div hidden={recording || sheetView === 'sheet'}>
                 <UploadLyrics
                   key={rich.pcmSha256}
                   identity={`upload:${rich.pcmSha256}`}
@@ -881,26 +921,14 @@ export function SongbookPlayer({
                   recordingMatches &&
                   song.syncSource !== 'automatic' &&
                   validSyncTimes(song.syncTimes, steps.length)
-                const legacy =
-                  saved.source.kind === 'youtube'
-                    ? {
-                        ...analysisProjection(saved.analysis),
-                        version: VIDEO_ANALYSIS_VERSION,
-                        videoId: saved.source.videoId,
-                        sequenceKey: saved.sequenceKey,
-                        syncReason: saved.alignment.reason,
-                        times: saved.alignment.times,
-                        endTime: saved.alignment.endTime,
-                        transpose: saved.alignment.transpose,
-                      }
-                    : undefined
                 const changes: Partial<Omit<SavedSong, 'id'>> = {
                   title:
                     song.title === 'Untitled song' && envelope.title
                       ? envelope.title
                       : song.title,
                   audioAnalysis: saved,
-                  videoAnalysis: legacy,
+                  // The rich analysis already contains the timeline and alignment.
+                  videoAnalysis: undefined,
                   uploadSource:
                     saved.source.kind === 'upload'
                       ? {
@@ -917,7 +945,9 @@ export function SongbookPlayer({
                           : undefined,
                       }
                     : {}),
-                  ...(!recordingMatches ? { lyrics: undefined } : {}),
+                  ...(!recordingMatches
+                    ? { lyrics: undefined, chartCapo: undefined }
+                    : {}),
                 }
                 if (
                   !sameOptions &&
@@ -927,14 +957,34 @@ export function SongbookPlayer({
                   changes.syncTimes = undefined
                   changes.syncSource = undefined
                 }
-                setSessionAnalysis(saved)
-                setSessionAudio({ hash: saved.pcmSha256, audio, guitarAudio })
-                if (
+                const recordingAudio = {
+                  analysis: saved,
+                  audio,
+                  guitarAudio,
+                }
+                setSessionAudio(recordingAudio)
+                onAudio(recordingAudio)
+                const savedBytes = () =>
                   new TextEncoder().encode(
                     JSON.stringify({ ...song, ...changes }),
-                  ).length >
-                  2 * 1024 * 1024
-                ) {
+                  ).length
+                // Keep the playable chart when detailed note/alternative lists
+                // exceed the song limit. Full evidence stays in this session.
+                let tooLarge = savedBytes() > 2 * 1024 * 1024
+                if (saved.progression && tooLarge) {
+                  changes.audioAnalysis = {
+                    ...saved,
+                    chartOnly: true,
+                    analysis: {
+                      ...saved.analysis,
+                      harmony: [],
+                      monophonicNotes: [],
+                      polyphonicNotes: [],
+                    },
+                  }
+                  tooLarge = savedBytes() > 2 * 1024 * 1024
+                }
+                if (tooLarge) {
                   setAnalysisSaveError(
                     'Detailed analysis is available in this session but exceeds the song save limit. Download its JSON below. Your saved song and manual timing were kept.',
                   )
@@ -945,6 +995,7 @@ export function SongbookPlayer({
               }
               const common = {
                 steps,
+                onEdit,
                 playbackReady: playback.ready,
                 saved: rich,
                 initialFile,
@@ -953,17 +1004,10 @@ export function SongbookPlayer({
                 syncSource: synced ? (song.syncSource ?? 'manual') : null,
                 onSetTiming:
                   !timingLyrics && playback.ready ? startRecording : undefined,
-                onBusy: (busy: boolean) => {
-                  setAnalyzing(busy)
-                  if (busy) setSessionAudio(null)
-                },
+                onBusy: setAnalyzing,
                 onResult: receive,
               }
-              return song.youtubeId ? (
-                <YouTubeAnalysisPanel {...common} videoId={song.youtubeId} />
-              ) : (
-                <AudioAnalysisPanel {...common} videoId={null} />
-              )
+              return <AudioAnalysisPanel {...common} videoId={song.youtubeId} />
             })()}
           </div>
         </aside>

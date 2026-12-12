@@ -37,6 +37,9 @@ export interface VideoAnalysis {
 }
 
 export interface SavedAudioAnalysis {
+  /** Optional simplified play-along estimate for a fragmented recording. */
+  progression?: ChordSegment[]
+  chartOnly?: true
   analyzedAudio?: AnalyzedAudio
   schemaVersion: 1
   source: Source
@@ -55,6 +58,23 @@ export function parseSavedAudioAnalysis(value: unknown): SavedAudioAnalysis {
   const v = object(value),
     a = object(v.alignment)
   const analysis = parseAnalysisResult(v.analysis)
+  let lastEnd = 0
+  const progression =
+    v.progression === undefined
+      ? undefined
+      : array(v.progression, 7500, (value) => {
+          const chord = object(value)
+          const start = number(chord.start, lastEnd, analysis.duration)
+          const end = number(chord.end, start, analysis.duration)
+          if (start >= end) throw new Error('Invalid chord duration.')
+          lastEnd = end
+          return {
+            start,
+            end,
+            label: string(chord.label, 100),
+            confidence: number(chord.confidence, 0, 1),
+          }
+        })
   const times =
     a.times === null
       ? null
@@ -78,6 +98,8 @@ export function parseSavedAudioAnalysis(value: unknown): SavedAudioAnalysis {
           ),
         }),
     analysis,
+    ...(progression ? { progression } : {}),
+    ...(progression && v.chartOnly === true ? { chartOnly: true } : {}),
     sequenceKey: string(v.sequenceKey, 200_000, 0),
     alignment: {
       times,
@@ -106,6 +128,7 @@ export interface SavedSong {
   syncTimes?: number[]
   syncSource?: 'manual' | 'automatic'
   videoAnalysis?: VideoAnalysis
+  chartCapo?: number
   audioAnalysis?: SavedAudioAnalysis
   uploadSource?: { name: string; byteLength: number; pcmSha256: string }
   lyrics?: SongLyrics
@@ -184,11 +207,12 @@ export function loadSongbook(): SavedSong[] {
   }
 }
 
-export function saveSongbook(songs: SavedSong[]): void {
+export function saveSongbook(songs: SavedSong[]): boolean {
   try {
     localStorage.setItem(KEY, JSON.stringify(songs))
+    return true
   } catch {
-    // Storage full or blocked — the session still works, it just won't persist.
+    return false
   }
 }
 

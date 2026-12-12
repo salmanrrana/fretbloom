@@ -3,6 +3,7 @@ import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { clientAddress } from './clientAddress.ts'
 
@@ -583,25 +584,33 @@ export function createYouTubeMiddleware(
         `node:${process.execPath}`,
       ] as const
 
-      const metadataResult = await execute(
-        ytDlpPath,
-        [
-          ...sharedArguments,
-          '--format',
-          'bestaudio/best',
-          '--dump-single-json',
-          '--skip-download',
-          '--',
-          videoUrl,
-        ],
-        { cwd: workingDirectory, signal: controller.signal },
-      )
+      const readMetadata = () =>
+        execute(
+          ytDlpPath,
+          [
+            ...sharedArguments,
+            '--format',
+            'bestaudio/best',
+            '--dump-single-json',
+            '--skip-download',
+            '--',
+            videoUrl,
+          ],
+          { cwd: workingDirectory, signal: controller.signal },
+        )
+      let metadataResult = await readMetadata()
+      if (controller.signal.aborted) throw controller.signal.reason
+      if (metadataResult.exitCode !== 0) {
+        // Public videos can fail one extractor request and work on the next.
+        await delay(500, undefined, { signal: controller.signal })
+        metadataResult = await readMetadata()
+      }
       if (controller.signal.aborted) throw controller.signal.reason
       if (metadataResult.exitCode !== 0) {
         throw new RequestError(
           422,
           'VIDEO_UNAVAILABLE',
-          'This public YouTube video could not be read. It may be private, restricted, or unavailable.',
+          'YouTube could not read this video. It may be restricted or temporarily unavailable. If it plays on YouTube, try analysis again.',
           true,
         )
       }

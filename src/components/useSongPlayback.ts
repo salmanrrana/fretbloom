@@ -88,7 +88,11 @@ export function useSongPlayback(
   }, [useAudio, pauseVideo])
 
   useEffect(() => {
-    if (!useAudio || analyzing || !hasSource) return
+    if (analyzing) {
+      setAudioError(null)
+      return
+    }
+    if (!useAudio || !hasSource) return
     // A retry reloads the original song; the preview choice must not keep the old element.
     setHearGuitar(false)
     pendingSwitch.current = null
@@ -253,6 +257,8 @@ export function useSongPlayback(
       video.pause()
       setPreferAudio(true)
     },
+    canRetryAudio:
+      Boolean(suppliedAudio) || (!upload && !verifiedAudioRequired),
     retryAudio: () => setAttempt((value) => value + 1),
     showVideo: () => setStalled(false),
   }

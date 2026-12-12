@@ -14,8 +14,9 @@ import {
   type PendingSongChange,
   type SavedSong,
 } from '../data/songbook'
+import { RECORDING_TYPES, recordingError } from '../audio/recording'
 import { ChordDiagram } from './ChordDiagram'
-import { SongbookPlayer } from './SongbookPlayer'
+import { SongbookPlayer, type SessionAudio } from './SongbookPlayer'
 import { matchingSequence, validSyncTimes } from '../data/songSync'
 
 const SAMPLE = `[Verse]
@@ -153,8 +154,10 @@ export function SongbookMode({ onGlow }: Props) {
   const remoteMode = useRef(false)
   const pending = useRef<PendingSongChange[]>([])
   const draining = useRef(false)
+  // Retain only the latest verified audio while navigating this Songbook.
+  const [lastAudio, setLastAudio] = useState<SessionAudio & { id: string }>()
   const [openId, setOpenId] = useState<string | null>(null)
-  // The press bench: null = closed, { id: null } = pressing a new song,
+  // Editor: null = closed, { id: null } = new song,
   // { id } = editing that saved song with its fields loaded in.
   const [bench, setBench] = useState<{ id: string | null } | null>(
     songs.length === 0 ? { id: null } : null,
@@ -165,6 +168,11 @@ export function SongbookMode({ onGlow }: Props) {
   const [rawTab, setRawTab] = useState('')
   const [videoUrl, setVideoUrl] = useState('')
   const [uploadFile, setUploadFile] = useState<File | undefined>()
+  const [fileError, setFileError] = useState<string | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const [storageFull, setStorageFull] = useState(false)
+  // A failed import must not leave an empty song or overwrite a working recording.
+  const [draft, setDraft] = useState<SavedSong | null>(null)
   // An editor upload belongs to one player session, never to a later reopening.
   const [initialUpload, setInitialUpload] = useState<{
     id: string
@@ -177,7 +185,8 @@ export function SongbookMode({ onGlow }: Props) {
   )
   const previewVideo = useMemo(() => youtubeId(videoUrl), [videoUrl])
 
-  const open = songs.find((s) => s.id === openId) ?? null
+  const existing = songs.find((s) => s.id === openId) ?? null
+  const open = draft ?? existing
   const editing = bench?.id
     ? (songs.find((s) => s.id === bench.id) ?? null)
     : null
@@ -294,13 +303,16 @@ export function SongbookMode({ onGlow }: Props) {
     }
     songsRef.current = next
     setSongs(next)
-    if (!remoteMode.current) saveSongbook(next)
+    if (!remoteMode.current) setStorageFull(!saveSongbook(next))
     return true
   }
 
   /** Open the bench empty for a new song, or loaded with a saved one. */
   const openBench = (song: SavedSong | null) => {
     setInitialUpload(null)
+    setFileError(null)
+    setValidationError(null)
+    setDragging(false)
     setUploadFile(undefined)
     setTitle(song?.title ?? '')
     setRawTab(song?.rawTab ?? '')
@@ -312,14 +324,34 @@ export function SongbookMode({ onGlow }: Props) {
     setBench({ id: song?.id ?? null })
   }
 
-  const save = () => {
-    if (
-      !previewVideo &&
-      !preview?.steps.length &&
-      !uploadFile &&
-      !editing?.uploadSource
-    )
+  const chooseFile = (files: FileList) => {
+    if (!files.length) return
+    const file = files[0]
+    const error =
+      files.length > 1
+        ? 'Choose one recording at a time.'
+        : recordingError(file)
+    setFileError(error)
+    if (error) {
+      setUploadFile(undefined)
       return
+    }
+    setUploadFile(file)
+    setVideoUrl('')
+  }
+
+  const badLink = Boolean(videoUrl.trim() && !previewVideo)
+  const canSave =
+    !badLink &&
+    !fileError &&
+    Boolean(
+      previewVideo ||
+      uploadFile ||
+      preview?.steps.length ||
+      editing?.uploadSource,
+    )
+  const save = () => {
+    if (!canSave) return
     const editorError =
       title.trim().length > MAX_TITLE_LENGTH
         ? `Song titles must be ${MAX_TITLE_LENGTH} characters or fewer.`
@@ -335,7 +367,13 @@ export function SongbookMode({ onGlow }: Props) {
       : null
     const parsedSteps = preview?.steps ?? []
     const fields = {
-      title: title.trim() || 'Untitled song',
+      title:
+        title.trim() ||
+        uploadFile?.name
+          .replace(/\.[^.]+$/, '')
+          .trim()
+          .slice(0, MAX_TITLE_LENGTH) ||
+        'Untitled song',
       rawTab,
       youtubeId: previewVideo,
       steps: parsedSteps,
@@ -347,6 +385,7 @@ export function SongbookMode({ onGlow }: Props) {
         syncSource,
         videoAnalysis,
         audioAnalysis,
+        chartCapo,
         uploadSource,
         lyrics,
         ...rest
@@ -366,11 +405,25 @@ export function SongbookMode({ onGlow }: Props) {
         : { ...rest, ...fields, revision: (currentEditing.revision ?? 0) + 1 }
       if (audioAnalysis && currentEditing.youtubeId === previewVideo) {
         updated.audioAnalysis = audioAnalysis
+        updated.chartCapo = chartCapo
         updated.uploadSource = uploadSource
       }
       if (videoAnalysis?.videoId === previewVideo)
         updated.videoAnalysis = videoAnalysis
-      // Restoring the original chord sequence can reuse its saved alignment.
+      // Restore timing only when the original chord sequence returns.
+      if (
+        !updated.syncTimes &&
+        updated.audioAnalysis &&
+        updated.audioAnalysis.sequenceKey ===
+          analysisSequenceKey(parsedSteps) &&
+        validSyncTimes(
+          updated.audioAnalysis.alignment.times,
+          parsedSteps.length,
+        )
+      ) {
+        updated.syncTimes = updated.audioAnalysis.alignment.times
+        updated.syncSource = 'automatic'
+      }
       if (
         !updated.syncTimes &&
         videoAnalysis?.videoId === previewVideo &&
@@ -390,6 +443,11 @@ export function SongbookMode({ onGlow }: Props) {
       )
         updated.lyrics = lyrics
       if (
+        uploadFile ||
+        (previewVideo && previewVideo !== currentEditing.youtubeId)
+      ) {
+        setDraft(updated)
+      } else if (
         !persist((current) =>
           current.map((song) => (song.id === updated.id ? updated : song)),
         )
@@ -404,7 +462,8 @@ export function SongbookMode({ onGlow }: Props) {
         revision: 1,
         ...fields,
       }
-      if (!persist((current) => [song, ...current])) return
+      if (!parsedSteps.length) setDraft(song)
+      else if (!persist((current) => [song, ...current])) return
       setInitialUpload(uploadFile ? { id: song.id, file: uploadFile } : null)
       setOpenId(song.id)
     }
@@ -415,10 +474,24 @@ export function SongbookMode({ onGlow }: Props) {
   const remove = (id: string) => {
     persist((current) => current.filter((song) => song.id !== id))
     if (openId === id) setOpenId(null)
+    if (lastAudio?.id === id) setLastAudio(undefined)
   }
 
   const update = (changes: Partial<Omit<SavedSong, 'id'>>) => {
     if (changes.audioAnalysis) setInitialUpload(null)
+    if (draft) {
+      const song = { ...draft, ...changes }
+      if (!changes.audioAnalysis) setDraft(song)
+      else if (
+        persist((current) =>
+          existing
+            ? current.map((entry) => (entry.id === song.id ? song : entry))
+            : [song, ...current],
+        )
+      )
+        setDraft(null)
+      return
+    }
     persist((current) => {
       const currentSong = current.find((song) => song.id === openId)
       if (!currentSong) return current
@@ -439,6 +512,8 @@ export function SongbookMode({ onGlow }: Props) {
       songsRef.current = remote
       setSongs(remote)
       setInitialUpload(null)
+      setDraft(null)
+      setLastAudio(undefined)
       setOpenId(null)
       setBench(remote.length === 0 ? { id: null } : null)
       setSaveConflict(false)
@@ -454,9 +529,10 @@ export function SongbookMode({ onGlow }: Props) {
     const symbols = s.steps.length
       ? s.steps.map((st) => st.chord.symbol)
       : (s.audioAnalysis
-          ? s.audioAnalysis.analysis.harmony.flatMap((event) =>
+          ? (s.audioAnalysis.progression ??
+            s.audioAnalysis.analysis.harmony.flatMap((event) =>
               event.kind === 'chord' ? [{ label: event.primary.label }] : [],
-            )
+            ))
           : (s.videoAnalysis?.chords ?? [])
         )
           .map((chord) => chord.label)
@@ -467,22 +543,23 @@ export function SongbookMode({ onGlow }: Props) {
       : uniq.join(' · ')
   }
 
-  const pressedOn = (t: number) =>
+  const savedOn = (t: number) =>
     new Date(t).toLocaleDateString(undefined, {
       month: 'short',
       day: 'numeric',
     })
 
-  /** "11 chords · video linked · synced · pressed Sep 25" under each title. */
   const songMeta = (s: SavedSong) =>
     [
       s.steps.length
         ? `${s.steps.length} ${s.steps.some((st) => st.kind === 'notes') ? 'notes' : 'chords'}`
-        : 'no sheet',
+        : s.audioAnalysis
+          ? 'Chord chart'
+          : null,
       s.youtubeId && 'video linked',
-      s.uploadSource && 'recording attached (temporary audio)',
+      s.uploadSource && 'Recording',
       s.syncTimes && 'synced',
-      `pressed ${pressedOn(s.savedAt)}`,
+      `saved ${savedOn(s.savedAt)}`,
     ]
       .filter(Boolean)
       .join(' · ')
@@ -522,6 +599,12 @@ export function SongbookMode({ onGlow }: Props) {
 
   const saveNotice = (
     <>
+      {storageFull && (
+        <p role="alert" className="songbook-warn">
+          Browser storage is full or blocked. Your latest changes are available
+          only until you leave Songbook.
+        </p>
+      )}
       {validationError && (
         <p role="alert" className="songbook-warn">
           {validationError}
@@ -554,15 +637,21 @@ export function SongbookMode({ onGlow }: Props) {
     return (
       <section className="songbook-stage" aria-label="Songbook">
         {saveNotice}
-        <div className="songbook-editor">
+        <form
+          className="songbook-editor"
+          onSubmit={(event) => {
+            event.preventDefault()
+            save()
+          }}
+        >
           <header className="press-head">
             <h2 className="press-title">
-              {editing ? `Edit “${editing.title}”` : 'Press a new song'}
+              {editing ? `Edit “${editing.title}”` : 'Find the chords'}
             </h2>
             <p className="press-sub">
               {editing
-                ? 'Fix the title, the tab, or the video link — the chords are re-read as you type. A recorded video sync stays as long as the chords still line up.'
-                : 'Link a YouTube video or choose a recording. Add an optional chord sheet or lyrics to play along.'}
+                ? 'Keep the same recording and chords to preserve your timing.'
+                : 'Paste a public YouTube link or choose a recording to play along.'}
             </p>
           </header>
 
@@ -570,66 +659,106 @@ export function SongbookMode({ onGlow }: Props) {
             <label htmlFor="song-video-link">YouTube link</label>
             <input
               id="song-video-link"
-              className="songbook-input press-input-video"
-              placeholder="https://www.youtube.com/watch?v=…"
+              className="songbook-input"
+              placeholder="Paste a YouTube or YouTube Music link"
+              inputMode="url"
+              autoCapitalize="none"
+              spellCheck={false}
               value={videoUrl}
               onChange={(e) => {
                 setVideoUrl(e.target.value)
+                setFileError(null)
                 if (e.target.value.trim()) setUploadFile(undefined)
               }}
-              aria-label="YouTube link"
+              aria-invalid={badLink}
+              aria-describedby={badLink ? 'link-error' : undefined}
             />
-            {videoUrl.trim() && !previewVideo && (
-              <p className="songbook-warn">
-                That doesn't look like a YouTube link — the song will save
-                without video.
+            {badLink && (
+              <p className="songbook-warn" id="link-error" role="alert">
+                Paste a link to one YouTube video, or clear the link to continue
+                without one.
               </p>
             )}
           </div>
 
-          <div className="analysis-upload">
-            <label htmlFor="song-upload">Or upload a recording</label>
-            <input
-              id="song-upload"
-              type="file"
-              accept="audio/*,video/mp4,video/webm,.m4a,.flac,.ogg"
-              aria-label="Upload recording"
-              onChange={(e) => {
-                const file = e.target.files?.[0]
-                if (file) {
-                  setUploadFile(file)
-                  setVideoUrl('')
-                }
+          <div className="import-divider">or</div>
+          <div className="import-file">
+            <label
+              className={
+                dragging ? 'drop-recording dragging' : 'drop-recording'
+              }
+              onDragOver={(event) => {
+                event.preventDefault()
+                setDragging(true)
               }}
-            />
-            <p className="recording-help">
-              {uploadFile ? uploadFile.name + ' · ' : ''}Sent to this server for
-              analysis after opening the song. Audio is temporary; reattach it
-              after a reload.
-            </p>
+              onDragLeave={() => setDragging(false)}
+              onDrop={(event) => {
+                event.preventDefault()
+                setDragging(false)
+                chooseFile(event.dataTransfer.files)
+              }}
+            >
+              <input
+                id="song-upload"
+                type="file"
+                accept={RECORDING_TYPES}
+                aria-label="Upload recording"
+                onChange={(event) => {
+                  if (event.target.files) chooseFile(event.target.files)
+                  event.target.value = ''
+                }}
+              />
+              <svg
+                width="24"
+                height="24"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
+              </svg>
+              <strong>{uploadFile?.name ?? 'Choose a recording'}</strong>
+              <span>
+                {uploadFile
+                  ? 'Choose a different file'
+                  : 'or drop an audio or video file here'}
+              </span>
+            </label>
+            {(uploadFile || fileError) && (
+              <button
+                type="button"
+                className="player-edit"
+                onClick={() => {
+                  setUploadFile(undefined)
+                  setFileError(null)
+                }}
+              >
+                {uploadFile ? 'Remove file' : 'Dismiss'}
+              </button>
+            )}
           </div>
-          <div className="press-bench">
-            <textarea
-              className="songbook-paste"
-              placeholder={`Optional: paste a chord sheet or guitar tab…\n\n${SAMPLE}`}
-              value={rawTab}
-              onChange={(e) => {
-                setRawTab(e.target.value)
-                setValidationError(null)
-              }}
-              maxLength={MAX_TAB_LENGTH}
-              rows={16}
-              aria-label="Paste tab"
-            />
-
-            <div className="press-side">
+          {fileError && (
+            <p role="alert" className="songbook-warn">
+              {fileError}
+            </p>
+          )}
+          <p className="recording-help">
+            Up to 10 minutes and 50 MiB. Audio is processed temporarily on the
+            server. Your chord chart stays in Songbook.
+          </p>
+          <details
+            className="import-extras"
+            open={Boolean(editing || rawTab || title)}
+          >
+            <summary>Add a title or paste a chord sheet</summary>
+            <div className="press-bench">
               <input
                 className="songbook-input press-input-title"
-                placeholder={
-                  previewVideo
-                    ? 'Song title (or use the video’s)'
-                    : 'Song title'
-                }
+                placeholder="Song title (optional)"
                 value={title}
                 onChange={(e) => {
                   setTitle(e.target.value)
@@ -638,7 +767,18 @@ export function SongbookMode({ onGlow }: Props) {
                 maxLength={MAX_TITLE_LENGTH}
                 aria-label="Song title"
               />
-
+              <textarea
+                className="songbook-paste"
+                placeholder={`Paste chords or a six-string tab…\n\n${SAMPLE}`}
+                value={rawTab}
+                onChange={(e) => {
+                  setRawTab(e.target.value)
+                  setValidationError(null)
+                }}
+                maxLength={MAX_TAB_LENGTH}
+                rows={6}
+                aria-label="Paste tab"
+              />
               <div className="press-preview" aria-live="polite">
                 {preview ? (
                   <>
@@ -696,41 +836,34 @@ export function SongbookMode({ onGlow }: Props) {
                   </>
                 ) : (
                   <p className="press-empty-hint">
-                    A YouTube link is enough to hear the chords. Paste the
-                    song’s chord sheet to follow it in time.
+                    You can also save a chord sheet on its own.
                   </p>
                 )}
               </div>
-
-              <div className="songbook-actions">
-                <button
-                  className="play-btn"
-                  onClick={save}
-                  disabled={
-                    !previewVideo &&
-                    !preview?.steps.length &&
-                    !uploadFile &&
-                    !editing?.uploadSource
-                  }
-                >
-                  {editing
-                    ? 'Save changes'
-                    : previewVideo
-                      ? 'Open YouTube song'
-                      : 'Save song'}
-                </button>
-                {songs.length > 0 && (
-                  <button
-                    className="press-cancel"
-                    onClick={() => setBench(null)}
-                  >
-                    Cancel
-                  </button>
-                )}
-              </div>
             </div>
+          </details>
+          <div className="songbook-actions">
+            <button type="submit" className="play-btn" disabled={!canSave}>
+              {editing
+                ? 'Save changes'
+                : !previewVideo && !uploadFile && preview?.steps.length
+                  ? 'Save song'
+                  : 'Find chords'}
+            </button>
+            {songs.length > 0 && (
+              <button
+                type="button"
+                className="press-cancel"
+                onClick={() => {
+                  setUploadFile(undefined)
+                  setBench(null)
+                }}
+              >
+                Cancel
+              </button>
+            )}
           </div>
-        </div>
+        </form>
       </section>
     )
   }
@@ -742,14 +875,36 @@ export function SongbookMode({ onGlow }: Props) {
         <SongbookPlayer
           key={open.id}
           song={open}
+          cachedAudio={
+            lastAudio?.id === open.id &&
+            lastAudio.analysis.pcmSha256 === open.audioAnalysis?.pcmSha256 &&
+            lastAudio.analysis.analyzedAudio?.pcmSha256 ===
+              open.audioAnalysis?.analyzedAudio?.pcmSha256 &&
+            !initialUpload
+              ? lastAudio
+              : undefined
+          }
+          onAudio={(audio) => setLastAudio({ ...audio, id: open.id })}
           initialFile={
             initialUpload?.id === open.id ? initialUpload.file : undefined
           }
           onBack={() => {
             setInitialUpload(null)
+            setDraft(null)
+            if (!songs.length) openBench(null)
             setOpenId(null)
           }}
-          onEdit={() => openBench(open)}
+          onEdit={() => {
+            openBench(open)
+            if (draft) {
+              setDraft(null)
+              if (!existing) {
+                setOpenId(null)
+                setBench({ id: null })
+              }
+              if (open.title === 'Untitled song') setTitle('')
+            }
+          }}
           onGlow={onGlow}
           onUpdate={update}
         />
@@ -763,8 +918,8 @@ export function SongbookMode({ onGlow }: Props) {
       <header className="setlist-head">
         <h2 className="setlist-title">Songbook</h2>
         <p className="setlist-note">
-          {songs.length} {songs.length === 1 ? 'song' : 'songs'} pressed — open
-          one and play along
+          {songs.length} {songs.length === 1 ? 'song' : 'songs'} · Open one to
+          play along
         </p>
       </header>
 
@@ -794,7 +949,7 @@ export function SongbookMode({ onGlow }: Props) {
         ))}
 
         <button className="setlist-add" onClick={() => openBench(null)}>
-          <span aria-hidden="true">+</span> press a new song
+          <span aria-hidden="true">+</span> Add a song
         </button>
       </div>
     </section>

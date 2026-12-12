@@ -175,6 +175,79 @@ describe('createYouTubeMiddleware', () => {
     }
   })
 
+  it('retries a temporary metadata failure before rejecting a public video', async () => {
+    const tempRoot = await createTempRoot()
+    const calls: CommandCall[] = []
+    const baseRunner = successfulRunner(calls)
+    let metadataAttempts = 0
+    const runCommand: CommandRunner = async (command, args, options) => {
+      if (args.includes('--dump-single-json') && ++metadataAttempts === 1) {
+        calls.push({ command, args })
+        return {
+          exitCode: 1,
+          stdout: '',
+          stderr: 'ERROR: temporary YouTube metadata failure',
+        }
+      }
+      return baseRunner(command, args, options)
+    }
+    const testServer = await startServer({
+      tempRoot,
+      ytDlpPath: 'fake-ytdlp',
+      ffmpegPath: 'fake-ffmpeg',
+      runCommand,
+    })
+
+    try {
+      const response = await fetch(
+        `${testServer.baseUrl}/api/youtube-audio/4WXYjm74WFI`,
+      )
+      expect(response.status).toBe(200)
+      expect(response.headers.get('content-type')).toBe('audio/wav')
+      expect(metadataAttempts).toBe(2)
+      expect(calls).toHaveLength(4)
+      expect(await readdir(tempRoot)).toEqual([])
+    } finally {
+      await testServer.close()
+    }
+  })
+
+  it('reports a useful error after both metadata attempts fail', async () => {
+    const tempRoot = await createTempRoot()
+    const calls: CommandCall[] = []
+    const runCommand: CommandRunner = async (command, args) => {
+      calls.push({ command, args })
+      return { exitCode: 1, stdout: '', stderr: 'sensitive downloader output' }
+    }
+    const testServer = await startServer({
+      tempRoot,
+      ytDlpPath: 'fake-ytdlp',
+      runCommand,
+    })
+
+    try {
+      const response = await fetch(
+        `${testServer.baseUrl}/api/youtube-audio/4WXYjm74WFI`,
+      )
+      expect(response.status).toBe(422)
+      expect(await response.json()).toEqual({
+        error: {
+          code: 'VIDEO_UNAVAILABLE',
+          message:
+            'YouTube could not read this video. It may be restricted or temporarily unavailable. If it plays on YouTube, try analysis again.',
+          retryable: true,
+        },
+      })
+      expect(calls).toHaveLength(2)
+      expect(
+        calls.every((call) => call.args.includes('--dump-single-json')),
+      ).toBe(true)
+      expect(await readdir(tempRoot)).toEqual([])
+    } finally {
+      await testServer.close()
+    }
+  })
+
   it('rejects long videos after metadata and still cleans up', async () => {
     const tempRoot = await createTempRoot()
     const calls: CommandCall[] = []

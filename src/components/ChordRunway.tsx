@@ -67,7 +67,11 @@ export function ChordRunway({
           <span
             key={run.start}
             className={`runway-chord${highlighted && i === current ? ' now' : ''}`}
-            style={{ '--start': run.start, '--len': run.end - run.start }}
+            style={{
+              '--start': run.start,
+              '--len': run.end - run.start,
+              '--chars': run.label.length,
+            }}
           >
             {run.label}
           </span>

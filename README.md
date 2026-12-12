@@ -18,26 +18,29 @@ the checked-in Rust WASM engine in your browser.
 
 ## Songbook
 
-Open **Songbook** in the navigation, paste a YouTube link and the song's chord sheet
-(chords written above the lyrics, the way tab sites print them) or a six-string
-numbered tab, then select **Open YouTube song**. The video opens and analysis
-starts on its own when the full backend is available: Rust analyzes the
-server-decoded audio, and the browser aligns the pasted sheet using the returned
-features and harmony evidence. Playback uses the same canonical recording.
-YouTube must permit server-side retrieval.
+Open **Songbook**, paste a public YouTube or YouTube Music link, or drop
+an audio or video file. Choose **Find chords**. A title and sheet are optional.
+The [full backend](#full-rust-audio-analysis-local) processes recordings up to
+10 minutes and 50 MiB. If YouTube blocks a video, retry or choose a file.
 
-Across the top of the player, the chord to play now is shown large with its
-diagram, and the chords to come slide in beside it as blocks as wide as they
-ring; a chord repeated on the next line is one long block, since you keep
-holding it. **Chord sheet** shows your paste exactly as written, sections
-included. Press play and only the sounding chord lights up, its line is
-banded, the sheet scrolls to keep it in view, and clicking any chord seeks the
-video. The arrow keys and space step through by hand. Play, seek, speed, and
-the mic follow sit in a bar pinned to the bottom of the screen. **Chords from
-this video** beside the sheet shows the sync status and, folded one tap away, a
-timeline of the chords recognized in the recording (tap one to seek). With a
-YouTube link and no sheet, the top of the player follows the chords heard in
-the recording instead.
+Without a sheet, the player opens a timed chord chart. Tap a chord to seek
+or play to follow the highlights. **Guitar shapes** previews the chords at
+each capo position. It updates the shapes, diagrams, and lyrics view without
+changing playback pitch. Songbook remembers the selected fret for the recording.
+
+If the raw detections change too quickly to play, the chart estimates sustained
+major, minor and power chords. A 5 marks a power chord. For sparse results or
+a recurring pair of major chords, a browser worker also checks the recording's
+bass and upper notes. It can infer dominant sevenths across repeated changes
+when the seventh is audible. Estimates can miss changes or extensions in a
+dense mix. The detailed detections remain available for review.
+
+To play from your own sheet, expand the optional fields and paste chords
+above the lyrics or a six-string numbered tab. **Chord sheet** preserves the
+sections and highlights the current chord. Tap any timed chord to seek or
+step through by hand with the arrow keys and space. Automatic timing uses
+the original analysis and the same recording as playback.
+
 When the recording sits in a different key from your sheet, it
 says by how many semitones and suggests a capo fret or a transposition; the
 sheet still follows. A sheet that covers only part of the song (a verse to
@@ -112,7 +115,7 @@ remain playable.
 
 ## Run locally
 
-Use Node 24.22.2, matching `.nvmrc` and the Docker image. Python 3 with pip
+Use Node 24.22.2, matching `.nvmrc` and the Docker image. Python 3.11+ with pip
 and FFmpeg on PATH (or `FFMPEG_PATH`) are also required. npm rejects Node
 versions outside the supported `^24.22.2` range.
 
@@ -169,6 +172,12 @@ BASE_URL=http://127.0.0.1:5201 npm run test:lyrics
 BASE_URL=http://127.0.0.1:5201 node e2e-playback.mjs
 ```
 
+For an opt-in check of two public recordings, use a local full backend
+with guitar separation disabled and run `node e2e-song-charts.mjs` (default
+port 5202). It imports real links without a sheet and compares the resulting
+charts with the reference shapes. It also checks playback, seeking, diagrams
+and saved capo choices. YouTube access is required.
+
 The older YouTube browser harness uses controlled audio/iframe responses and
 the legacy acquisition route; it is not current Rust-path or musical-accuracy
 evidence. Use the full Rust runtime harness below for current integration
@@ -190,7 +199,7 @@ analyzes decoded audio, then the player uses the canonical WAV on exactly that
 timeline. Chords, bass and separate note streams are estimates; fit scores are
 not probabilities, and no result identifies an exact guitar fingering.
 
-Use Node **24.22.2**, FFmpeg/ffprobe, and the Rust **1.89.0** toolchain pinned in
+Use Node **24.22.2**, Python **3.11+**, FFmpeg/ffprobe, and the Rust **1.89.0** toolchain pinned in
 `rust-toolchain.toml`. From this checkout, without database/hosted credentials:
 
 ```sh
@@ -242,12 +251,14 @@ rich evidence before automatic placement is accepted. Diagrams are suggested
 fingerings; unsupported shapes do not define alignment targets.
 
 Saved songs contain analysis and timing, never audio, feature frames, job IDs or
-blob URLs. On reopening an upload, reattach it. Decoded PCM hash **and duration**
+blob URLs. The latest verified recording stays in memory while you navigate Songbook.
+After a reload, reattach an upload to play it again. Decoded PCM hash **and duration**
 are verified before reusing timing; matching filename and length do not suffice.
 YouTube results also need reanalysis to verify audio before reopening playback.
 Temporary jobs/audio can expire or disappear on restart. Detailed results that
-would exceed the existing 2 MiB song limit remain in-session with a JSON download;
-lyrics/manual timing are never silently trimmed to fit. Older clients may drop
+would exceed the 2 MiB song limit remain available in-session as a JSON
+download. When possible a compact chord chart is saved in their place.
+Existing lyrics and timing are kept intact. Older clients may drop
 new optional analysis fields when editing the same song, so mixed-version editing
 is not lossless. YouTube acquisition can be blocked by its provider and is
 independent of captions/lyrics availability.
