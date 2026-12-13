@@ -1,11 +1,11 @@
 # Railway deployment
 
 Current Free project: [fretbloom on Railway](https://railway.com/project/418c3e25-d718-4e8f-8d2f-f20e030117b1). The app URL is
-[fretbloom-production.up.railway.app](https://fretbloom-production.up.railway.app).
+[fretbloom.up.railway.app](https://fretbloom.up.railway.app).
 The Postgres service has no public endpoint. The owner username is
-`salmanrrana`; the password is stored as a sealed Railway app variable and in
-`/home/xtra/.config/fretbloom/railway-owner-password` on the owner's machine
-(directory mode 700, file mode 600). It is not in this repository.
+`salmanrrana`. Railway stores the password as a sealed app variable.
+Confirm the service domain in Railway before entering credentials. Use the
+current password from the owner's password manager.
 
 The Railway app serves the React pages and APIs from one Docker service. The
 tuner at `/` and Listen at `/listen` are public. The Songbook at `/songbook`,
