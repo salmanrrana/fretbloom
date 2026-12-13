@@ -116,6 +116,8 @@ export interface SavedSong {
   title: string
   rawTab: string
   youtubeId: string | null
+  /** Optional bookmark for a tab recording, independent of its playback clock. */
+  referenceVideoId?: string
   steps: ParsedStep[]
   savedAt: number
   /** Database version; incremented locally when a change is queued. */

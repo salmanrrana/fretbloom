@@ -3,6 +3,7 @@ import {
   audibleFloor,
   capoShape,
   chromaSimilarity,
+  majorPattern,
   unitChroma,
   songChords,
 } from './chordRecognition'
@@ -135,4 +136,91 @@ test('a repeated dominant with no seventh in one passage stays plain there', () 
     bass: new Float32Array(frames.length * 12),
   })
   expect(chords.map((c) => c.label)).toEqual(['G', 'D', 'G', 'D7', 'G'])
+})
+
+test('a fourth needs its third and flat seventh together, beyond a passing note', () => {
+  const runs = [
+    [0, 4, 7],
+    [5, 9, 0],
+    [0, 4, 7],
+    [5, 9, 0, 3],
+    [0, 4, 7],
+  ]
+  const frames = runs.flatMap((pitches) =>
+    Array.from({ length: 25 }, () =>
+      frame(
+        Array.from({ length: 12 }, (_, pc) => Number(pitches.includes(pc))),
+        0.1,
+      ),
+    ),
+  )
+  frames[32].chroma[3] = 1
+  const chords = songChords(frames, 0.08, 10, 'flats', {
+    tonic: 0,
+    partner: 5,
+    bass: new Float32Array(frames.length * 12),
+  })
+  expect(chords.map((c) => c.label)).toEqual(['C', 'F', 'C', 'F7', 'C'])
+})
+
+test('a repeated major can clarify a faint third but not a bare fifth', () => {
+  const runs = [
+    [5, 1],
+    [0, 1],
+    [5, 0.04],
+    [0, 1],
+    [5, 0],
+  ]
+  const frames = runs.flatMap(([root, third]) => {
+    const chroma = new Array<number>(12).fill(0)
+    chroma[root] = chroma[(root + 7) % 12] = 1
+    chroma[root + 4] = third
+    return Array.from({ length: 25 }, () => frame(chroma, 0.1))
+  })
+  const chords = songChords(frames, 0.08, 10, 'sharps', {
+    tonic: 0,
+    partner: 7,
+    bass: new Float32Array(frames.length * 12),
+  })
+  expect(chords.map((c) => c.label)).toEqual(['F', 'C', 'F', 'C', 'F5'])
+})
+
+test('passing notes can interrupt an alternation, but a sustained third root rules it out', () => {
+  const chords = Array.from({ length: 14 }, (_, i) => ({
+    label: i % 2 ? 'F' : 'C',
+    start: i * 2,
+    end: i * 2 + 2,
+    confidence: 1,
+  }))
+  const withExtraRoot = (seconds: number) =>
+    majorPattern([
+      ...chords,
+      { label: 'D', start: 28, end: 28 + seconds, confidence: 1 },
+    ])
+  expect(withExtraRoot(0.4)?.alternating).toBe(true)
+  expect(withExtraRoot(1.2)).toBeUndefined()
+})
+
+test('a common bass does not erase an established alternation', () => {
+  // C is a pedal under both C and F. The upper notes switch every two seconds.
+  const labels = ['C', 'F', 'C', 'F', 'C', 'F']
+  const frames = labels.flatMap((label) =>
+    Array.from({ length: 25 }, () =>
+      frame(
+        label === 'C'
+          ? [1, 0, 0, 0, 0.4, 0, 0, 0.6, 0, 0, 0, 0]
+          : [1, 0, 0, 0, 0.1, 0.3, 0, 0.1, 0, 0.2, 0, 0],
+        0.1,
+      ),
+    ),
+  )
+  const bass = new Float32Array(frames.length * 12)
+  for (let i = 0; i < frames.length; i++) bass[i * 12] = 1
+  const chords = songChords(frames, 0.08, 12, 'sharps', {
+    tonic: 0,
+    partner: 5,
+    alternating: true,
+    bass,
+  })
+  expect(chords.map((chord) => chord.label)).toEqual(labels)
 })

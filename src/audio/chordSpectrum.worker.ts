@@ -66,9 +66,11 @@ self.onmessage = async ({ data }: MessageEvent<SpectrumRequest>) => {
       // Give the bass and upper register equal weight regardless of mix level.
       const bassNorm = Math.hypot(...low) || 1
       for (let i = 0; i < 12; i++) low[i] /= bassNorm
+      const originalWeight = pattern.alternating ? 1.5 : 0.5
       frame.chroma = peaks.map(
         (peak, i) =>
-          0.7 * (low[i] + peak / (norm || 1)) + frame.chroma[i] * 0.5,
+          0.7 * (low[i] + peak / (norm || 1)) +
+          frame.chroma[i] * originalWeight,
       )
     } else if (norm)
       frame.chroma = peaks.map((peak, i) => peak / norm + frame.chroma[i] * 0.5)

@@ -9,6 +9,7 @@ import {
   type SavedSong,
   type VideoAnalysis,
 } from '../data/songbook'
+import { loadPlayback } from '../data/songPlayback'
 import { capoShape } from '../audio/chordRecognition'
 import { analysisProjection, sameRecording } from '../audio/analysisAdapter'
 import type { ResultEnvelope } from '../audio/analysisV1'
@@ -97,6 +98,24 @@ export function SongbookPlayer({
   const [analysisSaveError, setAnalysisSaveError] = useState<string | null>(
     null,
   )
+  useEffect(() => {
+    const saved = song.audioAnalysis
+    if (sessionAudio || initialFile || saved?.source.kind !== 'upload') return
+    let canceled = false
+    void loadPlayback(song.id, saved.pcmSha256, saved.analysis.duration)
+      .then((audio) => {
+        if (audio && !canceled) setSessionAudio({ analysis: saved, audio })
+      })
+      .catch(() => {
+        if (!canceled)
+          setAnalysisSaveError(
+            'Could not read the playback copy on this device. You can still attach the original recording.',
+          )
+      })
+    return () => {
+      canceled = true
+    }
+  }, [song.id, song.audioAnalysis, initialFile, sessionAudio])
   const rich = sessionAudio?.analysis ?? song.audioAnalysis
   const sourceFits =
     rich?.source.kind === 'youtube'
@@ -893,6 +912,18 @@ export function SongbookPlayer({
             />
           )}
 
+          {song.referenceVideoId &&
+            /^[\w-]{11}$/.test(song.referenceVideoId) && (
+              <div className="song-playback-links">
+                <a
+                  href={`https://www.youtube.com/watch?v=${song.referenceVideoId}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Open original on YouTube ↗
+                </a>
+              </div>
+            )}
           <div className="songbook-analysis" hidden={recording}>
             {analysisSaveError && (
               <p className="songbook-warn" role="alert">
@@ -946,7 +977,13 @@ export function SongbookPlayer({
                       }
                     : {}),
                   ...(!recordingMatches
-                    ? { lyrics: undefined, chartCapo: undefined }
+                    ? {
+                        lyrics: undefined,
+                        chartCapo: undefined,
+                        ...(!initialFile
+                          ? { referenceVideoId: undefined }
+                          : {}),
+                      }
                     : {}),
                 }
                 if (
@@ -963,7 +1000,6 @@ export function SongbookPlayer({
                   guitarAudio,
                 }
                 setSessionAudio(recordingAudio)
-                onAudio(recordingAudio)
                 const savedBytes = () =>
                   new TextEncoder().encode(
                     JSON.stringify({ ...song, ...changes }),
@@ -992,6 +1028,7 @@ export function SongbookPlayer({
                 }
                 setAnalysisSaveError(null)
                 onUpdate(changes)
+                onAudio(recordingAudio)
               }
               const common = {
                 steps,

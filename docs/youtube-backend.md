@@ -1,10 +1,11 @@
-# YouTube audio backend
+# Legacy YouTube playback backend
 
-FretBloom analyzes public YouTube audio through a small same-origin Node server. The existing Netlify site is static and cannot run `yt-dlp` or `ffmpeg`, so YouTube analysis needs the self-hosted server described below (or a future separate backend).
+For new transcriptions, use [Songbook](../README.md#songbook) with a file or
+shared tab. Both run through the [Rust analyzer](../README.md#full-rust-audio-analysis-local)
+and work without a downloader. The standard Docker image leaves it out.
 
-For **Find chords**, follow the [full Rust analysis setup](../README.md#full-rust-audio-analysis-local)
-and run `npm run dev:full`. Re-run `npm run setup:youtube` to upgrade an older
-downloader. The Node-only API below provides playback fallback.
+These instructions cover the optional Node fallback for older linked songs,
+captions and lyrics. The static Netlify site cannot run those routes.
 
 ## Local setup
 
@@ -71,6 +72,6 @@ for the owner-only setup and private database connection. The loopback command
 above is only for local testing; its Songbook is not password protected and
 uses browser storage.
 
-The container includes Python, the pinned project-local yt-dlp environment, ffmpeg, the built frontend, and the Node server. It runs the app as a non-root user and writes temporary media under the system temp directory. Local `.env` files, npm credentials, and private key files are excluded from the Docker build context. This is a hosting option only; building the image does not deploy or modify the live Netlify site.
+The container includes FFmpeg, ffprobe, the built frontend, the Rust analyzer and the Node server. It runs the app as a non-root user and writes temporary media under the system temp directory. Local `.env` files, npm credentials, and private key files are excluded from the Docker build context. This is a hosting option only; building the image does not deploy or modify the live Netlify site.
 
-The server needs outbound HTTPS access to YouTube. Installing or rebuilding also needs access to Python package hosting. Public YouTube extraction can break when YouTube changes its site or challenges a cloud IP. The current Railway deployment receives an HTTP 429 bot challenge for the audit song even with other supported yt-dlp client modes; changing the downloader version alone is not a verified fix. Update the pinned yt-dlp version in `scripts/setup-youtube.mjs` only after reviewing and testing a newer release.
+Only the optional legacy downloader needs outbound HTTPS access to YouTube. Its installer also needs access to Python package hosting. Public YouTube extraction can break when YouTube changes its site or challenges a cloud IP. The current Railway deployment receives an HTTP 429 bot challenge for the audit song even with other supported yt-dlp client modes; changing the downloader version alone is not a verified fix. Update the pinned yt-dlp version in `scripts/setup-youtube.mjs` only after reviewing and testing a newer release.

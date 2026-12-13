@@ -86,6 +86,8 @@ try {
   await page
     .getByLabel('Upload recording', { exact: true })
     .setInputFiles(recording())
+  // Exercise deliberate opt-out and verified reattachment after reload.
+  await page.getByLabel('Keep audio in this browser for replay').uncheck()
   const started = performance.now()
   await page.getByRole('button', { name: 'Find chords', exact: true }).click()
   await settled()

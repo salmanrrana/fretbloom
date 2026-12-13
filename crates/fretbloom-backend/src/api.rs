@@ -46,7 +46,7 @@ pub fn router(state: Arc<AppState>) -> Router {
 }
 async fn capabilities(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     Json(
-        serde_json::json!({"schemaVersion":1,"engineVersion":ENGINE_VERSION,"modes":["auto","monophonic","polyphonic"],"qualities":chord_vocabulary().iter().map(|t|t.quality).collect::<Vec<_>>(),"limits":{"maxSourceBytes":state.config.max_source_bytes,"maxDurationSeconds":state.config.max_duration_seconds},"uploads":true,"youtube":true,"separation":state.separation}),
+        serde_json::json!({"schemaVersion":1,"engineVersion":ENGINE_VERSION,"modes":["auto","monophonic","polyphonic"],"qualities":chord_vocabulary().iter().map(|t|t.quality).collect::<Vec<_>>(),"limits":{"maxSourceBytes":state.config.max_source_bytes,"maxDurationSeconds":state.config.max_duration_seconds},"uploads":true,"youtube":state.config.yt_dlp.is_file(),"separation":state.separation}),
     )
 }
 #[derive(Deserialize, Default)]

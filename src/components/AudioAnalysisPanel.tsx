@@ -9,7 +9,6 @@ import { useEffect, useRef, useState } from 'react'
 import {
   analyzeUploadedAudio,
   getAnalysisCapabilities,
-  analyzeYouTubeAudio,
 } from '../audio/analysisClient'
 import {
   DEFAULT_OPTIONS,
@@ -111,18 +110,10 @@ export function AudioAnalysisPanel(props: AudioAnalysisProps) {
   const request = useRef<AbortController | null>(null)
   const latest = useRef(props)
   latest.current = props
-  const sourceKey = props.videoId ?? 'upload'
   const sequenceKey = analysisSequenceKey(props.steps)
   useEffect(() => {
     // Wait for the capability check so a new analysis starts with the right focus.
-    if (!capability) return
-    // A result already on the song is evidence; opening it must not force a write.
-    if (
-      attempt === 0 &&
-      !file &&
-      (latest.current.saved || !latest.current.videoId)
-    )
-      return
+    if (!capability || !file) return
     const controller = new AbortController()
     request.current = controller
     setStatus({ kind: 'busy', job: null })
@@ -136,12 +127,7 @@ export function AudioAnalysisPanel(props: AudioAnalysisProps) {
           if (!controller.signal.aborted) setStatus({ kind: 'busy', job })
         },
       }
-      const run = file
-        ? analyzeUploadedAudio(file, options, client)
-        : latest.current.videoId
-          ? analyzeYouTubeAudio(latest.current.videoId, options, client)
-          : Promise.reject(new Error('Choose a recording to analyze.'))
-      void run
+      void analyzeUploadedAudio(file, options, client)
         .then(async ({ result, features, audio, guitarAudio }) => {
           if (controller.signal.aborted) return
           const steps = latest.current.steps
@@ -195,7 +181,7 @@ export function AudioAnalysisPanel(props: AudioAnalysisProps) {
     }
     // Options are applied on explicit Analyze; writes from onResult cannot restart this job.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sourceKey, file, attempt, capability])
+  }, [file, attempt, capability])
 
   const busy = status.kind === 'busy'
   const analysis = current?.analysis
@@ -271,10 +257,14 @@ export function AudioAnalysisPanel(props: AudioAnalysisProps) {
             Cancel analysis
           </button>
         </>
-      ) : (
+      ) : props.videoId ? (
+        <button className="quiet-btn" onClick={props.onEdit}>
+          Record a tab or upload a file
+        </button>
+      ) : file ? (
         <button
           className="quiet-btn"
-          disabled={!capability || (!props.videoId && !file)}
+          disabled={!capability}
           onClick={() => setAttempt((a) => a + 1)}
         >
           {analysis
@@ -283,22 +273,24 @@ export function AudioAnalysisPanel(props: AudioAnalysisProps) {
               ? 'Try again'
               : 'Analyze recording'}
         </button>
-      )}
+      ) : null}
       {status.kind === 'error' && (
         <p role="alert" className="songbook-warn">
           {status.message}
-          {props.videoId && (
-            <button className="quiet-btn" onClick={props.onEdit}>
-              Change link or upload a file
-            </button>
-          )}
-          {props.videoId && (
-            <a
-              className="listen-fallback"
-              href={`/listen?video=${encodeURIComponent(props.videoId)}`}
+          {file && (
+            <button
+              className="quiet-btn"
+              onClick={() => {
+                const url = URL.createObjectURL(file)
+                const link = document.createElement('a')
+                link.href = url
+                link.download = file.name
+                link.click()
+                window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+              }}
             >
-              Or share the playing tab’s audio in Listen
-            </a>
+              Keep a copy of this recording
+            </button>
           )}
           {focus === 'guitar' && (
             <button

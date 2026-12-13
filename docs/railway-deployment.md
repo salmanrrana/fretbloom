@@ -19,7 +19,8 @@ matching the local `.nvmrc`. The server runs TypeScript directly with
 `node server/index.ts`; no extra loader or TypeScript compilation step is
 needed at startup. Keep `.nvmrc`, the Docker image, and the Node engine range
 in `package.json` and `package-lock.json` aligned when updating Node. Railway
-must build this Dockerfile so that Python, FFmpeg, and yt-dlp are included too.
+must build this Dockerfile so that FFmpeg, ffprobe and the Rust service are
+included. Songbook tab capture and file analysis do not require yt-dlp.
 
 The login prompt uses username `salmanrrana` and the configured
 `FRETBLOOM_ACCESS_PASSWORD`. Use a unique random password, keep it in a password
@@ -66,12 +67,12 @@ Railway's [CLI guide](https://docs.railway.com/cli), [Postgres setup](https://do
 - Pending song edits and deletions stay in this browser until Postgres confirms
   them. If a save fails, leave the tab open or reload when connectivity returns;
   the app retries those pending changes.
-- Audio is processed temporarily by the app service and never stored in
-  Postgres. A live request for `MDTgKVF-IZM` returned 422 because YouTube sent
-  Railway's IP an HTTP 429 bot challenge. Local extraction of the same public
-  recording succeeds. Keep YouTube audio import and analysis on local development
-  for now; the hosted importer cannot analyze that song. Do not put personal
-  YouTube cookies on the server.
+- Songbook sends a recording to the analyzer and clears the temporary job
+  after retrieval. A playback copy can stay in browser storage on the device
+  where the song was captured. Postgres holds song metadata and results only.
+  The previous server-side YouTube importer encountered HTTP 429 from YouTube.
+  Use browser tab recording or a file for new transcriptions. The production
+  image no longer installs the legacy downloader.
 - Railway rejected a native backup schedule on this Free workspace with `Not
 Authorized`. Keep a separate copy of irreplaceable songs; the authenticated
   `GET /api/songs` response contains the complete songbook as JSON. Check
@@ -88,8 +89,9 @@ Authorized`. Keep a separate copy of irreplaceable songs; the authenticated
 
 ## Optional CPU guitar focus
 
-The runtime image installs the pinned offline Demucs guitar separator with
-`npm run setup:separator`. It runs as the existing non-root user and uses one
+The default image uses full-mix analysis. On a larger host, the build argument
+`INSTALL_GUITAR_SEPARATOR=true` adds the pinned offline Demucs guitar separator.
+It runs as the existing non-root user and uses one
 worker. This feature needs gigabytes of RAM; a roughly 0.5 GB free service cannot
 run it. Provision at least 4 GiB RAM, two CPU cores and 1.5 GiB writable temporary
 space, with job deadlines measured in minutes. See

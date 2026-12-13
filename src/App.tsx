@@ -92,7 +92,7 @@ export default function App() {
         <p className="footnote">
           Your microphone stays on this device.
           {isSongbook &&
-            ' YouTube audio is fetched through this site’s server.'}
+            ' Songbook analyzes uploaded files and shared tab audio on the server.'}
           {isListen &&
             ' Capture music locally from a shared tab or microphone; saved sessions stay on this browser.'}
         </p>

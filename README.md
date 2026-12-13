@@ -3,8 +3,8 @@
 tune it and the wall blooms
 
 A guitar tuner whose flower-wall background comes back into color as you tune.
-Microphone audio stays on your device. Songbook can retrieve public YouTube
-audio and analyze recordings through the Rust server. Local Listen capture uses
+Microphone audio stays on your device. Songbook analyzes files and digital
+tab recordings through the Rust server. Local Listen capture uses
 the checked-in Rust WASM engine in your browser.
 
 ## The tuner
@@ -18,10 +18,29 @@ the checked-in Rust WASM engine in your browser.
 
 ## Songbook
 
-Open **Songbook**, paste a public YouTube or YouTube Music link, or drop
-an audio or video file. Choose **Find chords**. A title and sheet are optional.
-The [full backend](#full-rust-audio-analysis-local) processes recordings up to
-10 minutes and 50 MiB. If YouTube blocks a video, retry or choose a file.
+Open **Songbook** and choose a source.
+
+- For an audio or video file, drop it in and choose **Find chords**.
+- For a song playing online, open the song in a separate tab. You can paste a
+  YouTube or YouTube Music link to open that tab and bookmark it with the chart.
+  Pause at the beginning after any ads. In Songbook, choose **Record tab audio**,
+  select the music tab with audio sharing enabled, then play the song once at
+  normal speed. Choose **Finish & find chords** or stop sharing when it ends.
+  The waveform shows incoming sound. Pause recording during interruptions,
+  then resume before restarting playback. Canceling discards the take.
+
+Use a current desktop Chromium browser on HTTPS or localhost for tab audio.
+The browser asks which tab to share. Fretbloom captures only its audio and
+requests that voice filtering be disabled. It trims quiet edges and preserves
+rests inside the recording. Ads, interruptions and other sounds in the selected
+tab become part of the take. Use recordings you have permission to process.
+This path needs no API key, downloader, microphone or remote YouTube request
+from the analyzer. A link alone supplies no samples.
+
+Both sources use the [full backend](#full-rust-audio-analysis-local) with a
+10-minute, 50 MiB limit. **Keep audio in this browser for replay** stores the
+playback WAV locally in IndexedDB when checked. The chart and song details
+sync to the configured song store. The audio does not sync across devices.
 
 Without a sheet, the player opens a timed chord chart. Tap a chord to seek
 or play to follow the highlights. **Guitar shapes** previews the chords at
@@ -58,48 +77,21 @@ evidence; unresolved targets require manual timing. The pasted sheet keeps its
 full chord names. Real-song sheet alignment quality is currently unmeasured;
 see the [version 1 contract](docs/sheet-alignment-contract-v1.md).
 
-**Lyrics & notes** is the secondary view. It looks for video captions, then
-tries LRCLIB when exact track, artist, and duration metadata match, and places
-each chord change beneath the line it is struck in (single-note estimates
-appear only when no chords were recognized). A chord still ringing from the
-line before is marked "held" rather than listed as a new chord. Playback
-highlights the current line and only its sounding chord; click a line or a
-chord to seek. Video captions may include speech or
-imperfect automatic words, so the source is labeled. If captions are missing
-or blocked, **Paste lyrics** accepts plain text or LRC timestamps. Plain text
-stays untimed until you mark each line against the video; it is never
-assigned guessed timing. **Focus lyrics** enlarges the reading area and keeps
-playback controls above it; **Follow song** toggles automatic scrolling.
+**Lyrics & notes** accepts pasted text and timed LRC lyrics. A recording
+has its own playback timeline, even with a YouTube bookmark. An older linked
+sheet can still play its embedded video. Open **Edit** to attach a file or
+record a tab for a fresh analysis. Existing charts remain readable.
 
-A chord held across lyric lines is labeled **held**, with only the current
-line's occurrence highlighted. Tapping it seeks to that line, not back to the
-original strum. **Use lyrics from your sheet** restores the pasted words for
-review even after captions load; plain words still need manual timing.
+For plain lyrics, mark each line against playback to sync it. **Focus lyrics**
+enlarges the reading area and **Follow song** toggles automatic scrolling.
+Tap a timed line or chord to seek. A chord sustained across lines is marked
+**held**. **Use lyrics from your sheet** restores the pasted text for review.
+Older linked sheets may also use [matched lyrics lookup](docs/lyrics-lookup.md).
 
-The full backend supports bounded public-video import through yt-dlp and
-FFmpeg. Rust estimates notes and harmony and returns features for sheet timing;
-temporary job files are released after analysis. Local development without a
+Rust estimates notes and harmony and returns features for sheet timing.
+Temporary jobs are released after analysis. Local development without a
 database saves songs in your browser. Server-backed persistence uses Postgres
-and an owner password when configured. Changing the video or pasted sheet
-invalidates the relevant timing. Unsupported engine/alignment versions require
-reanalysis for automatic timing; readable estimates and manual timing remain.
-Supported `rust-dsp-1` and `rust-dsp-3.1` results keep their original engine label.
-YouTube may block retrieval, so link import is not guaranteed. Earlier hosted
-checks are recorded in [deployment notes](docs/railway-deployment.md); this README
-does not establish current hosted availability.
-
-Some YouTube uploads block embedded video (errors 101/150), and some never
-report anything at all. The player detects both (the silent case after a few
-seconds) and offers the same song audio directly in the page, using the
-recording already retrieved for analysis; if a slow player reports in later, a
-button brings the video back. Audio stays in memory only; saved Rust results
-require reanalysis to verify the recording after a reload. Unanalyzed songs and
-failed first analyses can use the separate Node playback fallback. Play/pause, a
-seek bar, back 10 seconds, and playback speed control use the same clock for the
-sheet, lyrics, and chords. Unrestricted
-videos keep their normal embedded player. **Watch on YouTube** remains available.
-
-See [caption retrieval](docs/youtube-captions.md) and [matched lyrics lookup](docs/lyrics-lookup.md).
+and an owner password when configured.
 
 Chord recognition and alignment are estimates from the recording's harmony.
 Dense mixes, fast changes, and unusual voicings can be misread. A weak match
@@ -115,16 +107,15 @@ remain playable.
 
 ## Run locally
 
-Use Node 24.22.2, matching `.nvmrc` and the Docker image. Python 3.11+ with pip
-and FFmpeg on PATH (or `FFMPEG_PATH`) are also required. npm rejects Node
+Use Node 24.22.2, matching `.nvmrc` and the Docker image. The full backend
+needs FFmpeg, ffprobe and Rust. Python is optional for guitar separation. npm rejects Node
 versions outside the supported `^24.22.2` range.
 
 ```bash
 nvm install          # if you use nvm; reads .nvmrc
 nvm use
 npm install
-npm run setup:youtube # installs pinned yt-dlp in ignored .tools/, not globally
-npm run dev          # Vite + Node media routes; no Rust server started
+npm run dev:full     # Vite + local Rust audio analysis
 ```
 
 For the built app with the Node-only playback backend:
@@ -134,8 +125,10 @@ npm run build
 NODE_ENV=development npm start # local browser-only Songbook on 127.0.0.1:4173
 ```
 
-`npm run preview` also includes the Node YouTube API; it does not start Rust. See
-[backend setup and hosting](docs/youtube-backend.md) for Docker and settings.
+`npm run preview` includes the legacy Node media routes. It does not start Rust.
+Older linked sheets can use the optional [YouTube playback fallback](docs/youtube-backend.md)
+and [captions](docs/youtube-captions.md) with `npm run setup:youtube` and Python 3.11+.
+New transcriptions need only the full audio backend.
 See [Railway deployment](docs/railway-deployment.md) for the owner password,
 Postgres, and production setup.
 Any database-backed start requires the owner password; an unconfigured
@@ -172,11 +165,26 @@ BASE_URL=http://127.0.0.1:5201 npm run test:lyrics
 BASE_URL=http://127.0.0.1:5201 node e2e-playback.mjs
 ```
 
-For an opt-in check of two public recordings, use a local full backend
-with guitar separation disabled and run `node e2e-song-charts.mjs` (default
-port 5202). It imports real links without a sheet and compares the resulting
-charts with the reference shapes. It also checks playback, seeking, diagrams
-and saved capo choices. YouTube access is required.
+Against a local full backend with guitar separation disabled, run
+`node e2e-tab-recording.mjs` to compare a known progression played in a second
+tab with the same WAV uploaded directly. This check also interrupts the
+first upload and retries it from the recorded take.
+
+`node e2e-song-charts.mjs --controls` renders both reference progressions
+as clean guitar WAVs. It checks the detected shapes, sevenths, timing, seeking,
+diagrams, playback and saved capo choices. Run without `--controls` to try the
+actual performances in real time. That version needs working YouTube playback
+and can take several minutes. The tests use isolated Chromium profiles.
+Set `CHROMIUM_PATH` to a recent Chromium executable if needed. Chromium 143
+crashed on stopping a tab share in testing. Chromium 156 worked.
+
+To check a recording you have permission to use, start the full local app and
+run `node e2e-recording-audit.mjs /path/to/song.wav`. Set `BASE_URL` for a
+different local port and `CAPO` for a different fingering. The test uploads
+the file without a chord sheet, seeks and plays, then reopens the song after
+a reload with further analysis requests blocked. The JSON output includes
+sounding chords, capo shapes and times in seconds. Compare those to a chart
+in the same key. Successful playback alone says nothing about chord accuracy.
 
 The older YouTube browser harness uses controlled audio/iframe responses and
 the legacy acquisition route; it is not current Rust-path or musical-accuracy
@@ -194,17 +202,16 @@ and leaves unstaged edits alone.
 ## Full Rust audio analysis (local)
 
 The tuner and Listen stay on-device and work in a static build. Songbook full
-analysis sends a chosen recording or a public YouTube ID to the server. Rust
+analysis sends a chosen file or a tab recording to the server. Rust
 analyzes decoded audio, then the player uses the canonical WAV on exactly that
 timeline. Chords, bass and separate note streams are estimates; fit scores are
 not probabilities, and no result identifies an exact guitar fingering.
 
-Use Node **24.22.2**, Python **3.11+**, FFmpeg/ffprobe, and the Rust **1.89.0** toolchain pinned in
+Use Node **24.22.2**, FFmpeg/ffprobe, and the Rust **1.89.0** toolchain pinned in
 `rust-toolchain.toml`. From this checkout, without database/hosted credentials:
 
 ```sh
 npm ci
-npm run setup:youtube
 cargo build --locked --release --workspace
 npm run dev:full
 ```
@@ -227,8 +234,7 @@ Two-terminal alternative (no supervisor):
 
 ```sh
 FRETBLOOM_ANALYSIS_HOST=127.0.0.1 FRETBLOOM_ANALYSIS_PORT=5210 \
-  YTDLP_PATH="$PWD/.tools/youtube/bin/yt-dlp" \
-  NODE_PATH_FOR_YTDLP="$(command -v node)" target/release/fretbloom-backend
+  target/release/fretbloom-backend
 # In the second terminal:
 FRETBLOOM_ANALYSIS_ORIGIN=http://127.0.0.1:5210 \
   npm run dev -- --host 127.0.0.1 --port 5202 --strictPort
@@ -241,7 +247,7 @@ startup still requires the existing database and 20-character owner password;
 no production setup or database migration is performed by these local commands.
 Either child exiting stops the other, and shutdown escalates within seven seconds.
 
-In Songbook, choose a recording instead of a YouTube link, optionally paste a
+In Songbook, choose a file or record a tab, optionally paste a
 sheet or lyrics, and save/open the song. Cancel stops the current job. Replacing
 a source aborts its requests. The analysis pane includes silence, unresolved
 harmony and alternatives, bass, monophonic melody and tentative polyphonic notes.
@@ -252,9 +258,9 @@ fingerings; unsupported shapes do not define alignment targets.
 
 Saved songs contain analysis and timing, never audio, feature frames, job IDs or
 blob URLs. The latest verified recording stays in memory while you navigate Songbook.
-After a reload, reattach an upload to play it again. Decoded PCM hash **and duration**
+Without a local playback copy, reattach an upload to play it again. Decoded PCM hash **and duration**
 are verified before reusing timing; matching filename and length do not suffice.
-YouTube results also need reanalysis to verify audio before reopening playback.
+Legacy YouTube results need a matching recording for synchronized playback.
 Temporary jobs/audio can expire or disappear on restart. Detailed results that
 would exceed the 2 MiB song limit remain available in-session as a JSON
 download. When possible a compact chord chart is saved in their place.
@@ -349,11 +355,12 @@ the subsequent offline build works with a fresh Cargo cache.
 Run `npm run setup:separator` with Python 3.11 or 3.12 on Linux x86_64, then
 start the full backend. Setup installs a project-local CPU-only, hash-locked
 Demucs environment and verifies the official `htdemucs_6s` weights. Docker
-provisions the same tools before switching to its non-root user. A startup
+uses full-mix analysis by default. Building with
+`--build-arg INSTALL_GUITAR_SEPARATOR=true` adds those same tools. A startup
 import/model-load check determines availability; a missing separator never
 silently analyzes the full mix instead.
 
-“Focus on guitar” separates uploaded or YouTube audio before the unchanged chord
+“Focus on guitar” separates uploaded or recorded audio before the unchanged chord
 recognizer runs. It defaults on when available. Original playback, saved timing
 and lyrics remain tied to the original recording. The session transport can
 preview the isolated guitar at the same position. Separation can leak other

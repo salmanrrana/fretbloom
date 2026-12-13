@@ -43,9 +43,10 @@ WORKDIR /app
 RUN apt-get update \
   && apt-get install --yes --no-install-recommends ca-certificates ffmpeg python3 python3-venv \
   && rm -rf /var/lib/apt/lists/*
-COPY scripts/setup-youtube.mjs ./scripts/setup-youtube.mjs
 COPY scripts/setup-separator.mjs scripts/separate-guitar.py scripts/separator-requirements.lock ./scripts/
-RUN node scripts/setup-youtube.mjs && node scripts/setup-separator.mjs
+# Full-mix transcription fits the small host. Guitar isolation needs several GiB.
+ARG INSTALL_GUITAR_SEPARATOR=false
+RUN if [ "$INSTALL_GUITAR_SEPARATOR" = true ]; then node scripts/setup-separator.mjs; fi
 COPY --from=node-builder /app/node_modules ./node_modules
 COPY --from=node-builder /app/dist ./dist
 COPY --from=node-builder /app/package.json ./package.json

@@ -71,12 +71,9 @@ export async function startFull({ development = false } = {}) {
     )
   await available(host, rustPort)
   await available(nodeHost, publicPort)
-  const ytDlp =
-    process.env.YTDLP_PATH ?? resolve(root, '.tools/youtube/bin/yt-dlp')
   for (const [command, args] of [
     [process.env.FFMPEG_PATH ?? 'ffmpeg', ['-version']],
     [process.env.FFPROBE_PATH ?? 'ffprobe', ['-version']],
-    [ytDlp, ['--version']],
   ]) {
     const result = spawnSync(command, args, {
       stdio: 'ignore',
@@ -84,7 +81,7 @@ export async function startFull({ development = false } = {}) {
     })
     if (result.error || result.status !== 0)
       throw new Error(
-        `Required tool unavailable: ${command}. Install FFmpeg/ffprobe and run npm run setup:youtube.`,
+        `Required tool unavailable: ${command}. Install FFmpeg and ffprobe.`,
       )
   }
   if (development) {
@@ -120,7 +117,6 @@ export async function startFull({ development = false } = {}) {
     PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
     FRETBLOOM_ANALYSIS_HOST: host,
     FRETBLOOM_ANALYSIS_PORT: String(rustPort),
-    YTDLP_PATH: ytDlp,
     NODE_PATH_FOR_YTDLP: process.execPath,
   }
   for (const key of [
@@ -131,6 +127,7 @@ export async function startFull({ development = false } = {}) {
     'LC_ALL',
     'FFMPEG_PATH',
     'FFPROBE_PATH',
+    'YTDLP_PATH',
     'FRETBLOOM_ANALYSIS_TEMP_ROOT',
     'FRETBLOOM_SEPARATOR_PYTHON',
     'FRETBLOOM_SEPARATOR_HELPER',

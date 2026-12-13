@@ -188,6 +188,9 @@ impl AppState {
             Source::Youtube { video_id } if !valid_video_id(video_id) => {
                 return Err(BackendError::new("INVALID_REQUEST"))
             }
+            Source::Youtube { .. } if !self.config.yt_dlp.is_file() => {
+                return Err(BackendError::new("YOUTUBE_UNAVAILABLE"))
+            }
             Source::Upload {
                 name,
                 byte_length,
@@ -654,9 +657,19 @@ fn analyze_song(
         let mut next = fretbloom_analysis::analyze(chunk, rate, options, cancelled, &mut |p| {
             progress(offset_samples as u64 + p.processed_samples)
         })?;
+        // Adding two rounded durations can put the final timestamp past the song.
+        // Compute chunk endpoints from the absolute sample count, like the duration.
+        let chunk_end = (offset_samples + chunk.len()) as f64 / rate as f64;
+        let absolute_time = |time: f64| {
+            if time == next.result.duration {
+                chunk_end
+            } else {
+                offset + time
+            }
+        };
         for event in &mut next.result.harmony {
-            event.start += offset;
-            event.end += offset;
+            event.start = absolute_time(event.start);
+            event.end = absolute_time(event.end);
         }
         for event in next
             .result
@@ -664,11 +677,11 @@ fn analyze_song(
             .iter_mut()
             .chain(next.result.polyphonic_notes.iter_mut())
         {
-            event.start += offset;
-            event.end += offset;
+            event.start = absolute_time(event.start);
+            event.end = absolute_time(event.end);
         }
         for frame in &mut next.features.frames {
-            frame.time += offset;
+            frame.time = absolute_time(frame.time);
         }
         if let Some(output) = &mut joined {
             output.result.harmony.extend(next.result.harmony);
@@ -715,6 +728,28 @@ mod recording_tests;
 #[cfg(test)]
 mod song_length_tests {
     use super::*;
+    #[test]
+    fn partial_chunk_ends_at_the_exact_recording_duration() {
+        let rate = 24_000;
+        // Adding 12,027 / 24,000 to 30 seconds rounds past the full sample duration.
+        let mut pcm = vec![0.0; 30 * rate + 12_027];
+        for (i, sample) in pcm[30 * rate..].iter_mut().enumerate() {
+            *sample = 0.15 * (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin();
+        }
+        let output = analyze_song(
+            &pcm,
+            rate as u32,
+            &AnalysisOptions::default(),
+            &|| false,
+            &mut |_| {},
+        )
+        .unwrap();
+        let duration = pcm.len() as f64 / rate as f64;
+        assert_eq!(output.result.harmony.last().unwrap().end, duration);
+        assert_eq!(output.result.monophonic_notes.last().unwrap().end, duration);
+        assert_eq!(output.features.frames.last().unwrap().time, duration);
+    }
+
     #[test]
     fn six_minute_song_keeps_absolute_times_and_complete_features() {
         let rate = 24_000;

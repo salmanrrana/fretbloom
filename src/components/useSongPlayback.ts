@@ -116,7 +116,7 @@ export function useSongPlayback(
       setAudioError(
         upload
           ? 'Reattach your recording below to verify and restore playback.'
-          : 'Analyze this video again to verify its audio before playback.',
+          : 'Choose Edit to record the song from a tab or attach a file for playback.',
       )
       return
     }
