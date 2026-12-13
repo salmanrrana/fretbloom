@@ -96,6 +96,7 @@ try {
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   await page.goto(`${base}/songbook`)
+  await page.locator('.import-extras summary').click()
   await page
     .getByLabel('Song title', { exact: true })
     .fill('Guitar focus development')
@@ -113,7 +114,7 @@ try {
     buffer: wav,
   }
   await page.getByLabel('Upload recording', { exact: true }).setInputFiles(file)
-  await page.getByRole('button', { name: 'Save song', exact: true }).click()
+  await page.getByRole('button', { name: 'Find chords', exact: true }).click()
   await settled(page)
   let song = await readSaved(page)
   assert.equal(song.audioAnalysis.analyzedAudio.kind, 'guitar_stem')
@@ -196,6 +197,7 @@ try {
     .fill('[00:00.40]First line\n[00:02.60]Second line')
   await page.getByRole('button', { name: 'Save lyrics', exact: true }).click()
   song = await readSaved(page)
+  await page.locator('.analysis-settings summary').click()
   await page.getByLabel('Focus on guitar', { exact: true }).uncheck()
   await page
     .getByRole('button', { name: 'Analyze recording again', exact: true })

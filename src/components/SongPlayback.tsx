@@ -75,9 +75,11 @@ export function SongVideo({
           {playback.audioError && (
             <>
               <p role="alert">{playback.audioError}</p>
-              <button className="quiet-btn" onClick={playback.retryAudio}>
-                Retry song playback
-              </button>
+              {playback.canRetryAudio && (
+                <button className="quiet-btn" onClick={playback.retryAudio}>
+                  Retry song playback
+                </button>
+              )}
             </>
           )}
         </div>

@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 
-const YT_DLP_VERSION = '2026.8.19'
+const YT_DLP_VERSION = '2026.12.6'
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const environmentDirectory = join(projectRoot, '.tools', 'youtube')
 const python =

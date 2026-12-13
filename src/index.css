@@ -1181,24 +1181,97 @@ textarea:focus-visible {
   text-shadow: 0 1px 10px rgba(16, 20, 8, 0.9);
 }
 
+.songbook-editor {
+  width: min(100%, 660px);
+  margin: clamp(12px, 4vh, 52px) auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+.songbook-editor .press-head {
+  margin: 0 0 10px;
+  overflow-wrap: anywhere;
+}
+
+.import-divider {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  color: var(--sage);
+  font-style: italic;
+}
+.import-divider::before,
+.import-divider::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid rgba(168, 179, 148, 0.3);
+}
+.import-file {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.drop-recording {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  padding: 22px 16px;
+  border: 1px dashed var(--sage);
+  background: rgba(16, 20, 8, 0.5);
+  border-radius: 14px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.drop-recording input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+}
+.drop-recording svg,
+.drop-recording strong {
+  color: var(--marigold);
+}
+.drop-recording strong {
+  font: 680 1.1rem var(--font-display);
+  max-width: 100%;
+}
+.drop-recording span {
+  color: var(--sage);
+  font-size: 0.9rem;
+}
+.drop-recording:hover,
+.drop-recording.dragging,
+.drop-recording:focus-within {
+  outline: 2px solid var(--marigold);
+  outline-offset: 3px;
+  background: var(--loam);
+}
+.songbook-editor .recording-help {
+  margin: 0;
+}
+.import-extras summary,
+.analysis-settings summary {
+  cursor: pointer;
+  color: var(--cream);
+  padding-block: 10px;
+}
 .press-bench {
   display: grid;
-  grid-template-columns: minmax(0, 7fr) minmax(280px, 4fr);
-  gap: 22px;
-  align-items: start;
-}
-
-.press-side {
-  display: flex;
-  flex-direction: column;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+  padding-top: 4px;
 }
-
-.songbook-editor {
-  display: flex;
-  flex-direction: column;
+.songbook-actions .play-btn {
+  flex: 1;
+  min-height: 50px;
 }
-
 .songbook-input {
   font-family: var(--font-body);
   font-size: 1rem;
@@ -1240,7 +1313,7 @@ textarea:focus-visible {
   border-radius: 16px;
   padding: 18px 20px;
   resize: vertical;
-  min-height: 320px;
+  min-height: 130px;
   caret-color: var(--marigold);
   backdrop-filter: blur(6px);
   transition: border-color 0.25s ease;
@@ -1252,7 +1325,6 @@ textarea:focus-visible {
 }
 
 .press-preview {
-  min-height: 90px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1336,28 +1408,6 @@ textarea:focus-visible {
   display: flex;
   gap: 10px;
   align-items: center;
-}
-
-@media (max-width: 900px) {
-  .press-bench {
-    grid-template-columns: 1fr;
-  }
-  /* Editor on a phone: name the song first, then paste. */
-  .press-side {
-    display: contents;
-  }
-  .press-input-title {
-    order: -3;
-  }
-  .press-input-video {
-    order: -2;
-  }
-  .songbook-paste {
-    order: -1;
-  }
-  .songbook-paste {
-    min-height: 220px;
-  }
 }
 
 @media (max-width: 640px) {
@@ -1682,11 +1732,14 @@ textarea:focus-visible {
 .press-video-link {
   display: grid;
   gap: 8px;
-  margin-bottom: 24px;
+  grid-template-columns: minmax(0, 1fr);
   color: var(--cream);
 }
 .press-video-link input {
   width: 100%;
+  padding: 15px;
+  border: 1px solid rgba(168, 179, 148, 0.5);
+  border-radius: 10px;
 }
 
 /* ---- songbook player: the stand ----
@@ -1918,7 +1971,22 @@ textarea:focus-visible {
   border-left: 3px solid rgba(244, 238, 223, 0.75);
   border-radius: 3px 10px 10px 3px;
 }
+/* Short changes still need room for the full quality, e.g. F5 or A#m. */
+.runway.by-seconds {
+  --u: 96px;
+}
+.runway.by-seconds .runway-chord {
+  --space: calc(var(--len) * var(--u) - 12px);
+  padding-left: clamp(2px, calc(var(--space) * 0.09), 14px);
+  font-size: clamp(0px, calc(var(--space) / var(--chars)), 1.5rem);
+}
 .runway-chord.now {
+  /* Keep the label visible as a long block passes the playhead. */
+  text-indent: clamp(
+    0px,
+    calc((var(--at, 0) - var(--start)) * var(--u)),
+    max(0px, calc(var(--len) * var(--u) - var(--chars) * 0.8em - 18px))
+  );
   color: var(--soil);
   background: var(--marigold);
   border-left-color: var(--marigold);
@@ -2758,4 +2826,67 @@ textarea:focus-visible {
 }
 .audio-analysis .recording-now {
   overflow-wrap: anywhere;
+}
+
+.chart-capo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-block: 12px;
+  color: var(--sage);
+  font-size: 0.9rem;
+}
+.chart-capo select {
+  min-width: 0;
+  padding: 9px;
+  border-radius: 8px;
+  background: var(--soil);
+  color: var(--cream);
+  border: 1px solid var(--stem);
+  font: inherit;
+  font-weight: 600;
+}
+
+.song-chart ol {
+  max-height: max(245px, calc(100dvh - 490px));
+  gap: 8px;
+  padding: 4px;
+}
+.song-chart button {
+  font-size: 1.15rem;
+  min-height: 46px;
+  padding-inline: 14px;
+  background: rgba(16, 20, 8, 0.62);
+  border-radius: 10px;
+}
+.song-chart button:disabled {
+  cursor: default;
+}
+.player-body.no-pages .songbook-analysis {
+  order: -1;
+}
+.audio-analysis .songbook-warn button {
+  display: block;
+  margin-top: 10px;
+}
+.audio-analysis .analysis-upload {
+  min-width: 0;
+  margin: 6px 0;
+}
+.audio-analysis .analysis-upload input {
+  min-width: 0;
+}
+.analysis-upload input::file-selector-button {
+  border: 1px solid var(--sage);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--loam);
+  color: var(--cream);
+  cursor: pointer;
+}
+
+.listen-fallback {
+  display: inline-block;
+  color: var(--cream);
+  padding-block: 12px;
 }

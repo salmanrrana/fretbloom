@@ -2,12 +2,16 @@
 
 FretBloom analyzes public YouTube audio through a small same-origin Node server. The existing Netlify site is static and cannot run `yt-dlp` or `ffmpeg`, so YouTube analysis needs the self-hosted server described below (or a future separate backend).
 
+For **Find chords**, follow the [full Rust analysis setup](../README.md#full-rust-audio-analysis-local)
+and run `npm run dev:full`. Re-run `npm run setup:youtube` to upgrade an older
+downloader. The Node-only API below provides playback fallback.
+
 ## Local setup
 
 Requirements:
 
 - Node.js 24.22.2 (see `.nvmrc`; npm accepts `^24.22.2`)
-- Python 3 with `venv`
+- Python 3.11+ with `venv`
 - `ffmpeg` on `PATH`
 
 Install the project-local downloader once:
@@ -44,9 +48,11 @@ Errors are JSON:
 }
 ```
 
-The backend checks metadata before downloading, rejects live or longer-than-10-minute videos, caps source downloads at 50 MiB, and retries a failed direct audio download with a dynamically selected audio-only HLS format when the video offers one. It limits concurrent work to two requests per endpoint, rate-limits each visitor to ten requests per minute per endpoint, times out work, cancels subprocesses when a client disconnects, and removes every temporary directory. Error responses never include downloader output, filesystem paths, or credentials.
+The backend checks metadata before downloading, retries one failed metadata read after a short pause, rejects live or longer-than-10-minute videos, caps source downloads at 50 MiB, and retries a failed direct audio download with a dynamically selected audio-only HLS format when the video offers one. It limits concurrent work to two requests per endpoint, rate-limits each visitor to ten requests per minute per endpoint, times out work, cancels subprocesses when a client disconnects, and removes every temporary directory. Error responses never include downloader output, filesystem paths, or credentials.
 
 On Railway, the limiter identifies visitors with the `X-Real-IP` header supplied by Railway's public edge. It accepts only a single valid IP address and falls back to the connection address when the header is missing or invalid. Outside Railway, it ignores proxy headers. Keep the service behind Railway's public edge when `RAILWAY_ENVIRONMENT_ID` is set. The limits are in process memory, so a second app replica would have separate counters; use a shared limiter or an edge rule before scaling beyond one replica.
+
+On September 26, 2026, a user reported `VIDEO_UNAVAILABLE` for public music video `4WXYjm74WFI`. The same local API returned WAV audio for that video, eight more metadata reads succeeded, and the isolated browser flow saved 203 detected notes and 52 chord segments. The earlier failure could not be reproduced locally, so its exact cause remains unknown. The automatic retry covers a single failed metadata read; two failures still return a retryable error that explains both access restrictions and temporary YouTube failures. A focused test injects a failed first read and checks recovery through the API.
 
 ## Container hosting
 

@@ -77,6 +77,7 @@ function Harness() {
       <SongbookPlayer
         key={generation}
         song={song}
+        onAudio={() => {}}
         initialFile={file}
         onBack={() => {}}
         onEdit={() => {}}

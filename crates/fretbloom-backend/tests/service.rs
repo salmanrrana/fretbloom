@@ -496,12 +496,93 @@ fn strict_range_and_loopback_configuration() {
 }
 #[cfg(unix)]
 #[tokio::test]
+async fn youtube_retries_failed_metadata_once_before_downloading() {
+    use fretbloom_backend::youtube::acquire_youtube;
+    let temp = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let mut c = config(temp.path());
+    c.yt_dlp = script(
+        tools.path(),
+        "flaky-metadata",
+        r#"case "$*" in
+            *--dump-single-json*)
+                printf m >> attempts
+                [ "$(cat attempts)" = mm ] || exit 1
+                printf '{"duration":10}' ;;
+            *) printf d >> attempts; printf wav > source.wav ;;
+        esac"#,
+    )
+    .await;
+    let token = CancellationToken::new();
+    acquire_youtube("abcdefghijk", temp.path(), &c, &token)
+        .await
+        .unwrap();
+    let attempts = temp.path().join("attempts");
+    assert_eq!(std::fs::read_to_string(&attempts).unwrap(), "mmd");
+
+    // Subsequent metadata requests all fail. Never start another download.
+    let error = acquire_youtube("abcdefghijk", temp.path(), &c, &token)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.0.code, "YOUTUBE_UNAVAILABLE");
+    assert!(error.0.retryable);
+    assert_eq!(std::fs::read_to_string(&attempts).unwrap(), "mmdmm");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn youtube_replaces_a_lone_fragment_with_an_alternate_audio_stream() {
+    use fretbloom_backend::youtube::acquire_youtube;
+    let temp = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let mut c = config(temp.path());
+    c.yt_dlp = script(
+        tools.path(),
+        "incomplete-download",
+        r#"case "$*" in
+            *--dump-single-json*) printf '{"duration":10,"format_id":"primary","formats":[
+                {"format_id":"primary","protocol":"https","vcodec":"none","abr":160},
+                {"format_id":"other","protocol":"https","vcodec":"none","abr":128},
+                {"format_id":"video","protocol":"m3u8_native","vcodec":"h264"},
+                {"format_id":"oversize","protocol":"m3u8_native","vcodec":"none","filesize_approx":52428800.5},
+                {"format_id":"bad/selector","protocol":"m3u8_native","vcodec":"none"}
+            ]}' ;;
+            *'--format bestaudio/best'*) printf incomplete > source.webm.part-Frag1 ;;
+            *'--format other '*) test ! -e source.webm.part-Frag1 || exit 1; printf audio > source.m4a ;;
+            *) exit 1 ;;
+        esac"#,
+    )
+    .await;
+    let result = acquire_youtube("abcdefghijk", temp.path(), &c, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.source_path, temp.path().join("source.m4a"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn youtube_fixed_id_metadata_hls_retry_bytes_and_deadline() {
     use fretbloom_backend::youtube::acquire_youtube;
     let temp = tempfile::tempdir().unwrap();
     let tools = tempfile::tempdir().unwrap();
     let mut c = config(temp.path());
-    c.yt_dlp=script(tools.path(),"youtube","printf '%s\\n' \"$@\" >> args.log\ncase \"$*\" in *--dump-single-json*) printf '{\"duration\":1,\"title\":\"Test\",\"formats\":[{\"format_id\":\"hls-1\",\"protocol\":\"m3u8_native\",\"vcodec\":\"none\",\"abr\":64}]}' ;; *'--format bestaudio/best'*) exit 1 ;; *) printf wav > source.wav ;; esac").await;
+    c.yt_dlp = script(
+        tools.path(),
+        "youtube",
+        r#"printf '%s\n' "$@" >> args.log
+        case "$*" in
+            *--dump-single-json*) printf '{"duration":1,"title":"Test","formats":[
+                {"format_id":"hls-low","protocol":"m3u8_native","vcodec":"none"},
+                {"format_id":"hls-high","protocol":"m3u8_native","vcodec":"none"},
+                {"format_id":"direct","protocol":"https","vcodec":"none","abr":128}
+            ]}' ;;
+            *'--format bestaudio/best'*) exit 1 ;;
+            *'--format hls-high '*) printf wav > source.wav ;;
+            *) exit 1 ;;
+        esac"#,
+    )
+    .await;
     let result = acquire_youtube("abcdefghijk", temp.path(), &c, &CancellationToken::new())
         .await
         .unwrap();
@@ -515,7 +596,7 @@ async fn youtube_fixed_id_metadata_hls_retry_bytes_and_deadline() {
         "--no-cookies-from-browser",
         "--no-playlist",
         "--js-runtimes",
-        "hls-1",
+        "--remux-video\nmp4>m4a/aac>m4a",
         "https://www.youtube.com/watch?v=abcdefghijk",
     ] {
         assert!(args.contains(required));

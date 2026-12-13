@@ -129,11 +129,12 @@ try {
     )
     await page.evaluate(() => localStorage.clear())
     await page.reload()
+    await page.locator('.import-extras summary').click()
     await page
       .locator('textarea.songbook-paste')
       .fill('e|--5--|\nB|-----|\nG|-----|\nD|-----|\nA|-----|\nE|-----|')
     await page.locator('#song-upload').setInputFiles(wav(440))
-    await page.getByRole('button', { name: 'Save song', exact: true }).click()
+    await page.getByRole('button', { name: 'Find chords', exact: true }).click()
     await waitFor('A saved', async () => Boolean((await song())?.audioAnalysis))
     const a = await snapshot(`${navigation}: created A`)
     await page.getByLabel('Recording file').setInputFiles(wav(880))

@@ -114,52 +114,56 @@ pub async fn decode_media(
                 .into(),
         });
     }
-    // Probe bounded windows at the start and middle for phase cancellation before choosing one consistent mix.
     let mut strongest = 0;
     let mut cancellation = false;
     if channels > 1 {
+        // Probe four seconds starting at the first audible channel. Skip the
+        // quiet intro only here, never in playback, analysis or the separator.
+        // Bound the input scan too, since an entirely silent file emits nothing.
+        let scan_samples = u64::from(rate) * u64::from(config.max_duration_seconds);
+        let probe_filter = format!(
+            "atrim=end_sample={scan_samples},silenceremove=start_periods=1:start_threshold=-90dB:start_mode=any,asetpts=N/SR/TB"
+        );
+        let mut a = input_args(source);
+        a.extend(args(&[
+            "-af",
+            &probe_filter,
+            "-t",
+            "4",
+            "-ar",
+            "24000",
+            "-c:a",
+            "pcm_f32le",
+            "-f",
+            "f32le",
+            "pipe:1",
+        ]));
+        let output = run_process(
+            &config.ffmpeg,
+            &a,
+            work_dir,
+            config,
+            cancel,
+            config.decode_timeout,
+            4 * SAMPLE_RATE_HZ as usize * channels * 4,
+        )
+        .await?;
+        if !output.success || output.stdout.len() % (4 * channels) != 0 {
+            return Err(BackendError::new("DECODE_FAILED"));
+        }
         let mut energies = vec![0.0_f64; channels];
         let mut mixed_energy = 0.0;
-        for offset in [0, 2] {
-            let mut a = input_args(source);
-            a.extend(args(&[
-                "-ss",
-                &offset.to_string(),
-                "-t",
-                "2",
-                "-ar",
-                "24000",
-                "-c:a",
-                "pcm_f32le",
-                "-f",
-                "f32le",
-                "pipe:1",
-            ]));
-            let output = run_process(
-                &config.ffmpeg,
-                &a,
-                work_dir,
-                config,
-                cancel,
-                config.decode_timeout,
-                48_000 * channels * 4,
-            )
-            .await?;
-            if !output.success || output.stdout.len() % (4 * channels) != 0 {
-                return Err(BackendError::new("DECODE_FAILED"));
-            }
-            for frame in output.stdout.chunks_exact(4 * channels) {
-                let mut sum = 0.0;
-                for (channel, bytes) in frame.chunks_exact(4).enumerate() {
-                    let sample = f32::from_le_bytes(bytes.try_into().unwrap()) as f64;
-                    if !sample.is_finite() {
-                        return Err(BackendError::new("DECODE_FAILED"));
-                    }
-                    energies[channel] += sample * sample;
-                    sum += sample;
+        for frame in output.stdout.chunks_exact(4 * channels) {
+            let mut sum = 0.0;
+            for (channel, bytes) in frame.chunks_exact(4).enumerate() {
+                let sample = f32::from_le_bytes(bytes.try_into().unwrap()) as f64;
+                if !sample.is_finite() {
+                    return Err(BackendError::new("DECODE_FAILED"));
                 }
-                mixed_energy += (sum / channels as f64).powi(2);
+                energies[channel] += sample * sample;
+                sum += sample;
             }
+            mixed_energy += (sum / channels as f64).powi(2);
         }
         strongest = energies
             .iter()

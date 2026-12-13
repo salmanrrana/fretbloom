@@ -18,6 +18,8 @@ import {
   type AnalysisOptions,
   type NoteEvent,
 } from '../audio/analysisV1'
+import { simplifyFragmentedChords } from '../audio/chordRecognition'
+import { RECORDING_TYPES, recordingError } from '../audio/recording'
 import { alignRichAnalysis } from '../audio/analysisAdapter'
 import { analysisSequenceKey, type SavedAudioAnalysis } from '../data/songbook'
 import type { ParsedStep } from '../data/tabParser'
@@ -32,6 +34,7 @@ export interface AudioAnalysisProps {
   clock: VideoClock
   syncSource: 'manual' | 'automatic' | null
   playbackReady?: boolean
+  onEdit: () => void
   onSetTiming?: () => void
   onBusy: (busy: boolean) => void
   onResult: (
@@ -45,6 +48,18 @@ type Status =
   | { kind: 'idle' | 'ready' | 'canceled' }
   | { kind: 'busy'; job: Job | null }
   | { kind: 'error'; message: string }
+const stages: Record<Job['status'], string> = {
+  awaiting_upload: 'Uploading your recording',
+  queued: 'Waiting for a turn',
+  fetching: 'Getting audio from YouTube',
+  decoding: 'Preparing the recording',
+  separating: 'Isolating the guitar',
+  analyzing: 'Finding chords',
+  succeeded: 'Loading your chart and playback',
+  failed: 'Analysis failed',
+  canceled: 'Analysis canceled',
+}
+
 function timestamp(t: number) {
   return `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`
 }
@@ -65,7 +80,9 @@ export function AudioAnalysisPanel(props: AudioAnalysisProps) {
   )
   useEffect(() => {
     const controller = new AbortController()
-    void getAnalysisCapabilities(controller.signal)
+    void getAnalysisCapabilities(
+      AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+    )
       .then((c) => {
         if (controller.signal.aborted) return
         setCapability(c.separation)
@@ -73,7 +90,9 @@ export function AudioAnalysisPanel(props: AudioAnalysisProps) {
           setFocus(c.separation.available ? 'guitar' : 'full_mix')
       })
       .catch(() => {
-        if (!controller.signal.aborted) setCapability('unknown')
+        if (controller.signal.aborted) return
+        setCapability('unknown')
+        if (!latest.current.saved) setFocus('full_mix')
       })
     return () => controller.abort()
   }, [])
@@ -83,8 +102,11 @@ export function AudioAnalysisPanel(props: AudioAnalysisProps) {
   const [status, setStatus] = useState<Status>({
     kind: props.saved ? 'ready' : 'idle',
   })
+  const [openNotes, setOpenNotes] = useState<string[]>([])
+  const [showDetails, setShowDetails] = useState(false)
   const [current, setCurrent] = useState(props.saved)
   const [attempt, setAttempt] = useState(0)
+  const [fileError, setFileError] = useState<string | null>(null)
   const [file, setFile] = useState(props.initialFile)
   const request = useRef<AbortController | null>(null)
   const latest = useRef(props)
@@ -106,6 +128,7 @@ export function AudioAnalysisPanel(props: AudioAnalysisProps) {
     setStatus({ kind: 'busy', job: null })
     latest.current.onBusy(true)
     const timer = window.setTimeout(() => {
+      if (controller.signal.aborted) return
       const client = {
         signal: controller.signal,
         focus,
@@ -119,16 +142,24 @@ export function AudioAnalysisPanel(props: AudioAnalysisProps) {
           ? analyzeYouTubeAudio(latest.current.videoId, options, client)
           : Promise.reject(new Error('Choose a recording to analyze.'))
       void run
-        .then(({ result, features, audio, guitarAudio }) => {
+        .then(async ({ result, features, audio, guitarAudio }) => {
           if (controller.signal.aborted) return
           const steps = latest.current.steps
           const alignment = alignRichAnalysis(result, features, steps)
+          const progression = await simplifyFragmentedChords(
+            result.analysis,
+            features,
+            guitarAudio ?? audio,
+            controller.signal,
+          )
+          if (controller.signal.aborted) return
           const saved: SavedAudioAnalysis = {
             schemaVersion: 1,
             source: result.source,
             pcmSha256: result.pcmSha256,
             analyzedAudio: result.analyzedAudio,
             analysis: result.analysis,
+            progression,
             sequenceKey: analysisSequenceKey(steps),
             alignment: {
               times: alignment.reliable ? alignment.times : null,
@@ -146,15 +177,17 @@ export function AudioAnalysisPanel(props: AudioAnalysisProps) {
             setStatus({
               kind: 'error',
               message:
-                error instanceof Error
-                  ? error.message
-                  : 'Analysis failed. Try again with a different recording.',
+                error instanceof TypeError
+                  ? 'Connection lost. Check your internet connection and try again.'
+                  : error instanceof Error
+                    ? error.message
+                    : 'Analysis failed. Try again with a different recording.',
             })
         })
         .finally(() => {
           if (request.current === controller) latest.current.onBusy(false)
         })
-    }, 300)
+    }, 0)
     return () => {
       clearTimeout(timer)
       controller.abort()
@@ -177,24 +210,33 @@ export function AudioAnalysisPanel(props: AudioAnalysisProps) {
     (current.sequenceKey !== sequenceKey ||
       !supportsAutomaticAlignment(current.analysis.engineVersion))
   const notes = (label: string, stream: NoteEvent[]) => (
-    <details className="analysis-stream">
+    <details
+      className="analysis-stream"
+      onToggle={(event) => {
+        const open = event.currentTarget.open
+        setOpenNotes((current) =>
+          open ? [...current, label] : current.filter((item) => item !== label),
+        )
+      }}
+    >
       <summary>
         {label} · {stream.length} estimates
       </summary>
-      {stream.length ? (
-        <ol>
-          {stream.map((n, i) => (
-            <li key={i}>
-              <button onClick={() => props.clock.seek(n.start)}>
-                {timestamp(n.start)}–{timestamp(n.end)} · {n.name} ·{' '}
-                {n.cents.toFixed(1)} cents · {n.evidence.level} evidence
-              </button>
-            </li>
-          ))}
-        </ol>
-      ) : (
-        <p>No supported notes in this stream.</p>
-      )}
+      {openNotes.includes(label) &&
+        (stream.length ? (
+          <ol>
+            {stream.map((n, i) => (
+              <li key={i}>
+                <button onClick={() => props.clock.seek(n.start)}>
+                  {timestamp(n.start)}–{timestamp(n.end)} · {n.name} ·{' '}
+                  {n.cents.toFixed(1)} cents · {n.evidence.level} evidence
+                </button>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p>No supported notes in this stream.</p>
+        ))}
     </details>
   )
   return (
@@ -202,123 +244,13 @@ export function AudioAnalysisPanel(props: AudioAnalysisProps) {
       className="recording-panel audio-analysis"
       aria-label="Full audio analysis"
     >
-      <h3>Audio analysis</h3>
-      <p className="recording-help">
-        Recordings are sent to this server for analysis. Up to 50 MiB and 10
-        minutes. The microphone tuner stays on your device.
-      </p>
-      {!props.videoId && (
-        <label className="analysis-upload">
-          {current ? 'Reattach or replace recording' : 'Choose recording'}
-          <input
-            type="file"
-            accept="audio/*,video/mp4,video/webm,.m4a,.flac,.ogg"
-            aria-label="Recording file"
-            onChange={(event) => {
-              const next = event.target.files?.[0]
-              if (next) {
-                request.current?.abort()
-                setFile(next)
-                setAttempt((a) => a + 1)
-              }
-              event.target.value = ''
-            }}
-          />
-        </label>
-      )}
-      {!props.videoId && !file && (
-        <p className="recording-help">
-          Audio is temporary. Reattach the recording after reopening this song.
-          Timing is reused only after the decoded audio hash is verified.
-        </p>
-      )}
-      <label>
-        <input
-          type="checkbox"
-          checked={focus === 'guitar'}
-          disabled={
-            busy || (capability !== 'unknown' && !capability?.available)
-          }
-          onChange={(event) =>
-            setFocus(event.target.checked ? 'guitar' : 'full_mix')
-          }
-        />
-        Focus on guitar
-      </label>
-      <p className="recording-help">
-        Separates the guitar from other instruments before finding chords. Takes
-        a few minutes. Separation isn’t perfect: other instruments can leak in
-        and quiet guitar parts can be lost.
-      </p>
-      {capability === 'unknown' ? (
-        <p className="recording-help">
-          Could not check guitar separation. It will be checked again when you
-          analyze.
-        </p>
-      ) : (
-        capability &&
-        !capability.available && (
-          <p className="recording-help">{capability.reason}</p>
-        )
-      )}
-      <div className="analysis-options">
-        <label>
-          Voices
-          <select
-            aria-label="Analysis mode"
-            disabled={busy}
-            value={options.mode}
-            onChange={(e) =>
-              setOptions(parseOptions({ ...options, mode: e.target.value }))
-            }
-          >
-            {MODES.map((mode) => (
-              <option key={mode} value={mode}>
-                {mode === 'auto'
-                  ? 'Automatic'
-                  : mode === 'monophonic'
-                    ? 'Single voice'
-                    : 'Multiple voices'}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          A4 reference (Hz)
-          <input
-            aria-label="Concert A reference"
-            type="number"
-            min={432}
-            max={446}
-            step={0.1}
-            disabled={busy}
-            value={options.concertAHz}
-            onChange={(e) => {
-              const hz = e.target.valueAsNumber
-              if (Number.isFinite(hz) && hz >= 432 && hz <= 446)
-                setOptions({ ...options, concertAHz: hz })
-            }}
-          />
-        </label>
-        <label>
-          Note spelling
-          <select
-            aria-label="Note spelling"
-            disabled={busy}
-            value={options.spelling}
-            onChange={(e) =>
-              setOptions(parseOptions({ ...options, spelling: e.target.value }))
-            }
-          >
-            <option value="sharps">Sharps</option>
-            <option value="flats">Flats</option>
-          </select>
-        </label>
-      </div>
+      <h3>{busy ? 'Transcribing your song' : 'Audio analysis'}</h3>
       {busy ? (
         <>
           <p role="status">
-            {status.job?.progress.stage ?? 'Connecting to analysis service'}
+            {status.job
+              ? stages[status.job.status]
+              : 'Connecting to analysis service'}
             {status.job?.progress.fraction != null
               ? ` · ${Math.round(status.job.progress.fraction * 100)}%`
               : ''}
@@ -345,14 +277,32 @@ export function AudioAnalysisPanel(props: AudioAnalysisProps) {
           disabled={!capability || (!props.videoId && !file)}
           onClick={() => setAttempt((a) => a + 1)}
         >
-          {analysis ? 'Analyze recording again' : 'Analyze recording'}
+          {analysis
+            ? 'Analyze recording again'
+            : status.kind === 'error'
+              ? 'Try again'
+              : 'Analyze recording'}
         </button>
       )}
       {status.kind === 'error' && (
         <p role="alert" className="songbook-warn">
           {status.message}
+          {props.videoId && (
+            <button className="quiet-btn" onClick={props.onEdit}>
+              Change link or upload a file
+            </button>
+          )}
+          {props.videoId && (
+            <a
+              className="listen-fallback"
+              href={`/listen?video=${encodeURIComponent(props.videoId)}`}
+            >
+              Or share the playing tab’s audio in Listen
+            </a>
+          )}
           {focus === 'guitar' && (
             <button
+              className="quiet-btn"
               onClick={() => {
                 setFocus('full_mix')
                 setAttempt((a) => a + 1)
@@ -364,6 +314,127 @@ export function AudioAnalysisPanel(props: AudioAnalysisProps) {
         </p>
       )}
       {status.kind === 'canceled' && <p role="status">Analysis canceled.</p>}
+      {!busy && (
+        <>
+          {!props.videoId && (
+            <label className="analysis-upload">
+              {current ? 'Reattach or replace recording' : 'Choose recording'}
+              <input
+                type="file"
+                accept={RECORDING_TYPES}
+                aria-label="Recording file"
+                onChange={(event) => {
+                  const next = event.target.files?.[0]
+                  if (next) {
+                    const error = recordingError(next)
+                    setFileError(error)
+                    if (error) {
+                      event.target.value = ''
+                      return
+                    }
+                    request.current?.abort()
+                    setFile(next)
+                    setAttempt((a) => a + 1)
+                  }
+                  event.target.value = ''
+                }}
+              />
+            </label>
+          )}
+          {fileError && (
+            <p role="alert" className="songbook-warn">
+              {fileError}
+            </p>
+          )}
+          {!props.videoId && !file && !props.playbackReady && (
+            <p className="recording-help">
+              Audio is temporary. Choose the same recording to restore playback
+              and timing.
+            </p>
+          )}
+          <details className="analysis-settings">
+            <summary>Analysis settings</summary>
+            <label>
+              <input
+                type="checkbox"
+                checked={focus === 'guitar'}
+                disabled={
+                  busy || (capability !== 'unknown' && !capability?.available)
+                }
+                onChange={(event) =>
+                  setFocus(event.target.checked ? 'guitar' : 'full_mix')
+                }
+              />
+              Focus on guitar
+            </label>
+            <p className="recording-help">
+              {capability === 'unknown'
+                ? 'Guitar separation will be checked again when you analyze.'
+                : !capability?.available
+                  ? 'Guitar separation is unavailable here. Use the full mix.'
+                  : 'Separating guitar takes a few minutes and can miss quieter parts.'}
+            </p>
+            <div className="analysis-options">
+              <label>
+                Voices
+                <select
+                  aria-label="Analysis mode"
+                  disabled={busy}
+                  value={options.mode}
+                  onChange={(e) =>
+                    setOptions(
+                      parseOptions({ ...options, mode: e.target.value }),
+                    )
+                  }
+                >
+                  {MODES.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {mode === 'auto'
+                        ? 'Automatic'
+                        : mode === 'monophonic'
+                          ? 'Single voice'
+                          : 'Multiple voices'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                A4 reference (Hz)
+                <input
+                  aria-label="Concert A reference"
+                  type="number"
+                  min={432}
+                  max={446}
+                  step={0.1}
+                  disabled={busy}
+                  value={options.concertAHz}
+                  onChange={(e) => {
+                    const hz = e.target.valueAsNumber
+                    if (Number.isFinite(hz) && hz >= 432 && hz <= 446)
+                      setOptions({ ...options, concertAHz: hz })
+                  }}
+                />
+              </label>
+              <label>
+                Note spelling
+                <select
+                  aria-label="Note spelling"
+                  disabled={busy}
+                  value={options.spelling}
+                  onChange={(e) =>
+                    setOptions(
+                      parseOptions({ ...options, spelling: e.target.value }),
+                    )
+                  }
+                >
+                  <option value="sharps">Sharps</option>
+                  <option value="flats">Flats</option>
+                </select>
+              </label>
+            </div>
+          </details>
+        </>
+      )}
       {stale && (
         <p className="songbook-warn">
           Saved estimates are from an earlier sheet or engine. Analyze again
@@ -387,129 +458,142 @@ export function AudioAnalysisPanel(props: AudioAnalysisProps) {
           )}
         </p>
       )}
-      {analysis && (
-        <>
-          <p>{analyzedSourceLabel(current?.analyzedAudio)}</p>
-          {current?.analyzedAudio?.kind === 'guitar_stem' &&
-            current.analyzedAudio.guitarLevelDb < -30 && (
-              <p className="songbook-warn">
-                Very little guitar was found. Results may come from other
-                instruments leaking through.
-              </p>
-            )}
-          <p className="recording-now">
-            Now:{' '}
-            <strong>
-              {now?.kind === 'chord'
-                ? now.primary.label
-                : now?.kind === 'unknown'
-                  ? 'Uncertain harmony'
-                  : now?.kind === 'no_chord'
-                    ? now.reason.replaceAll('_', ' ')
-                    : '—'}
-            </strong>
-            {now?.bass && (
-              <>
-                {' '}
-                · lowest supported pitch: MIDI {now.bass.midi} (
-                {now.bass.evidence.level} evidence)
-              </>
-            )}
-          </p>
-          <p className="recording-help">
-            These are estimates, not exact guitar positions. Bass may come from
-            another instrument. Added second and ninth names share a pitch-class
-            set here.
-          </p>
-          {analysis.warnings.map((w, i) => (
-            <p className="songbook-warn" key={i}>
-              {w.message}
+      {current?.chartOnly ? (
+        <p className="recording-help">
+          Only the chord chart was saved for this long recording. Analyze it
+          again for individual notes and alternate chords.
+        </p>
+      ) : (
+        analysis && (
+          <>
+            <p>{analyzedSourceLabel(current?.analyzedAudio)}</p>
+            {current?.analyzedAudio?.kind === 'guitar_stem' &&
+              current.analyzedAudio.guitarLevelDb < -30 && (
+                <p className="songbook-warn">
+                  Very little guitar was found. Results may come from other
+                  instruments leaking through.
+                </p>
+              )}
+            <p className="recording-now">
+              {current?.progression ? 'Raw detection' : 'Now'}
+              {' · '}
+              <strong>
+                {now?.kind === 'chord'
+                  ? now.primary.label
+                  : now?.kind === 'unknown'
+                    ? 'Uncertain harmony'
+                    : now?.kind === 'no_chord'
+                      ? now.reason.replaceAll('_', ' ')
+                      : '—'}
+              </strong>
+              {now?.bass && (
+                <>
+                  {' '}
+                  · lowest supported pitch: MIDI {now.bass.midi} (
+                  {now.bass.evidence.level} evidence)
+                </>
+              )}
             </p>
-          ))}
-          <details className="analysis-stream">
-            <summary>
-              Harmony · {analysis.harmony.length} spans, including silence and
-              uncertainty
-            </summary>
-            {analysis.harmony.length ? (
-              <ol>
-                {analysis.harmony.map((e, i) => (
-                  <li key={i} aria-current={e === now ? 'time' : undefined}>
-                    <button onClick={() => props.clock.seek(e.start)}>
-                      {timestamp(e.start)}–{timestamp(e.end)} ·{' '}
-                      {e.kind === 'chord'
-                        ? e.primary.label
-                        : e.kind === 'unknown'
-                          ? 'Uncertain'
-                          : e.reason.replaceAll('_', ' ')}
-                    </button>
-                    {e.kind === 'chord' && (
-                      <span>
-                        {' '}
-                        ·{' '}
-                        {e.primary.evidence.level === 'high'
-                          ? 'Strong'
-                          : e.primary.evidence.level}{' '}
-                        evidence · fit {e.primary.evidence.score.toFixed(2)},
-                        margin {e.primary.evidence.margin.toFixed(2)} (not a
-                        probability)
-                        {e.primary.missingPitchClasses.length > 0 &&
-                          ` · missing pitch classes ${e.primary.missingPitchClasses.join(', ')}`}
-                      </span>
-                    )}
-                    {e.kind !== 'no_chord' && e.alternatives.length > 0 && (
-                      <p>
-                        Could also be{' '}
-                        {e.alternatives
-                          .map(
-                            (a) =>
-                              `${a.label} (fit ${a.evidence.score.toFixed(2)})`,
-                          )
-                          .join(', ')}
-                        .
-                      </p>
-                    )}
-                    {e.bass && (
-                      <p>
-                        Lowest supported pitch: MIDI {e.bass.midi} ·{' '}
-                        {e.bass.evidence.level} evidence.
-                      </p>
-                    )}
-                  </li>
+            <p className="recording-help">
+              These are estimates, not exact guitar positions. Bass may come
+              from another instrument. Added second and ninth names share a
+              pitch-class set here.
+            </p>
+            {analysis.warnings.map((w, i) => (
+              <p className="songbook-warn" key={i}>
+                {w.message}
+              </p>
+            ))}
+            <details
+              className="analysis-stream"
+              onToggle={(event) => setShowDetails(event.currentTarget.open)}
+            >
+              <summary>
+                Harmony · {analysis.harmony.length} spans, including silence and
+                uncertainty
+              </summary>
+              {showDetails &&
+                (analysis.harmony.length ? (
+                  <ol>
+                    {analysis.harmony.map((e, i) => (
+                      <li key={i} aria-current={e === now ? 'time' : undefined}>
+                        <button onClick={() => props.clock.seek(e.start)}>
+                          {timestamp(e.start)}–{timestamp(e.end)} ·{' '}
+                          {e.kind === 'chord'
+                            ? e.primary.label
+                            : e.kind === 'unknown'
+                              ? 'Uncertain'
+                              : e.reason.replaceAll('_', ' ')}
+                        </button>
+                        {e.kind === 'chord' && (
+                          <span>
+                            {' '}
+                            ·{' '}
+                            {e.primary.evidence.level === 'high'
+                              ? 'Strong'
+                              : e.primary.evidence.level}{' '}
+                            evidence · fit {e.primary.evidence.score.toFixed(2)}
+                            , margin {e.primary.evidence.margin.toFixed(2)} (not
+                            a probability)
+                            {e.primary.missingPitchClasses.length > 0 &&
+                              ` · missing pitch classes ${e.primary.missingPitchClasses.join(', ')}`}
+                          </span>
+                        )}
+                        {e.kind !== 'no_chord' && e.alternatives.length > 0 && (
+                          <p>
+                            Could also be{' '}
+                            {e.alternatives
+                              .map(
+                                (a) =>
+                                  `${a.label} (fit ${a.evidence.score.toFixed(2)})`,
+                              )
+                              .join(', ')}
+                            .
+                          </p>
+                        )}
+                        {e.bass && (
+                          <p>
+                            Lowest supported pitch: MIDI {e.bass.midi} ·{' '}
+                            {e.bass.evidence.level} evidence.
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p>No supported harmony events.</p>
                 ))}
-              </ol>
-            ) : (
-              <p>No supported harmony events.</p>
-            )}
-          </details>
-          {notes('Monophonic melody', analysis.monophonicNotes)}
-          {notes('Tentative polyphonic notes', analysis.polyphonicNotes)}
-          <p className="recording-help">
-            {analysis.engineVersion} · {analysis.timingResolutionSeconds * 1000}{' '}
-            ms time grid, not an accuracy guarantee · tuning offset{' '}
-            {analysis.tuning.estimatedOffsetCents === null
-              ? 'unresolved'
-              : `${analysis.tuning.estimatedOffsetCents.toFixed(1)} cents`}
-            .
-          </p>
-          <button
-            className="quiet-btn"
-            onClick={() => {
-              const url = URL.createObjectURL(
-                new Blob([JSON.stringify(current, null, 2)], {
-                  type: 'application/json',
-                }),
-              )
-              const a = document.createElement('a')
-              a.href = url
-              a.download = 'audio-analysis.json'
-              a.click()
-              window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-            }}
-          >
-            Download analysis JSON
-          </button>
-        </>
+            </details>
+            {notes('Monophonic melody', analysis.monophonicNotes)}
+            {notes('Tentative polyphonic notes', analysis.polyphonicNotes)}
+            <p className="recording-help">
+              {analysis.engineVersion} ·{' '}
+              {analysis.timingResolutionSeconds * 1000} ms time grid, not an
+              accuracy guarantee · tuning offset{' '}
+              {analysis.tuning.estimatedOffsetCents === null
+                ? 'unresolved'
+                : `${analysis.tuning.estimatedOffsetCents.toFixed(1)} cents`}
+              .
+            </p>
+            <button
+              className="quiet-btn"
+              onClick={() => {
+                const url = URL.createObjectURL(
+                  new Blob([JSON.stringify(current, null, 2)], {
+                    type: 'application/json',
+                  }),
+                )
+                const a = document.createElement('a')
+                a.href = url
+                a.download = 'audio-analysis.json'
+                a.click()
+                window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+              }}
+            >
+              Download analysis JSON
+            </button>
+          </>
+        )
       )}
     </section>
   )

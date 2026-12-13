@@ -2,12 +2,15 @@ use crate::{
     process::{directory_bytes, run_process},
     BackendError, Config,
 };
+use serde_json::Value;
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
+
+const DEFAULT_FORMAT: &str = "bestaudio/best";
 
 pub struct AcquiredMedia {
     pub source_path: PathBuf,
@@ -19,6 +22,52 @@ pub fn valid_video_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn exceeds_size_limit(format: &Value, limit: u64) -> bool {
+    format["filesize"]
+        .as_f64()
+        .or_else(|| format["filesize_approx"].as_f64())
+        .is_some_and(|size| size > limit as f64)
+}
+
+fn valid_format_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+fn fallback_audio_format(info: &Value, limit: u64) -> Option<&str> {
+    info["formats"]
+        .as_array()?
+        .iter()
+        .filter_map(|format| {
+            let id = format["format_id"].as_str()?;
+            let protocol = format["protocol"].as_str()?;
+            let hls = protocol.starts_with("m3u8");
+            // YouTube can omit acodec and bitrate on audio-only HLS variants.
+            if (!hls && protocol != "https")
+                || format["vcodec"] != "none"
+                || format["acodec"] == "none"
+                || format["has_drm"] == true
+                || exceeds_size_limit(format, limit)
+                || info["format_id"] == id
+                || !valid_format_id(id)
+            {
+                return None;
+            }
+            let bitrate = format["abr"]
+                .as_f64()
+                .or_else(|| format["tbr"].as_f64())
+                .unwrap_or(0.0);
+            Some((id, hls, bitrate))
+        })
+        // Prefer HLS over another direct stream. yt-dlp lists better formats last on ties.
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)))
+        .map(|(id, _, _)| id)
 }
 
 pub async fn acquire_youtube(
@@ -78,7 +127,7 @@ async fn acquire(
     metadata.extend(
         [
             "--format",
-            "bestaudio/best",
+            DEFAULT_FORMAT,
             "--dump-single-json",
             "--skip-download",
             "--",
@@ -87,20 +136,29 @@ async fn acquire(
         .into_iter()
         .map(OsString::from),
     );
-    let output = run_process(
-        &config.yt_dlp,
-        &metadata,
-        dir,
-        config,
-        cancel,
-        config.youtube_timeout,
-        config.max_process_output,
-    )
-    .await?;
+    let read_metadata = || {
+        run_process(
+            &config.yt_dlp,
+            &metadata,
+            dir,
+            config,
+            cancel,
+            config.youtube_timeout,
+            config.max_process_output,
+        )
+    };
+    let mut output = read_metadata().await?;
+    if !output.success {
+        tokio::select! {
+            _ = cancel.cancelled() => return Err(BackendError::new("JOB_CANCELED")),
+            _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+        }
+        output = read_metadata().await?;
+    }
     if !output.success {
         return Err(BackendError::new("YOUTUBE_UNAVAILABLE"));
     }
-    let info: serde_json::Value = serde_json::from_slice(&output.stdout)
+    let info: Value = serde_json::from_slice(&output.stdout)
         .map_err(|_| BackendError::new("YOUTUBE_UNAVAILABLE"))?;
     let duration = info["duration"]
         .as_f64()
@@ -117,51 +175,19 @@ async fn acquire(
             .into_iter()
             .flat_map(|key| info[key].as_array().into_iter().flatten()),
     ) {
-        if entry["filesize"]
-            .as_u64()
-            .or_else(|| entry["filesize_approx"].as_u64())
-            .is_some_and(|v| v > config.max_source_bytes)
-        {
+        if exceeds_size_limit(entry, config.max_source_bytes) {
             return Err(BackendError::new("SOURCE_TOO_LARGE"));
         }
     }
-    let mut hls: Vec<_> = info["formats"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|f| {
-            f["vcodec"] == "none"
-                && f["protocol"]
-                    .as_str()
-                    .is_some_and(|p| p.starts_with("m3u8"))
-                && f["format_id"].as_str().is_some_and(|s| {
-                    !s.is_empty()
-                        && s.len() <= 64
-                        && s.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                })
-                && f["filesize"]
-                    .as_u64()
-                    .or_else(|| f["filesize_approx"].as_u64())
-                    .is_none_or(|v| v <= config.max_source_bytes)
-        })
-        .collect();
-    hls.sort_by(|a, b| {
-        b["abr"]
-            .as_f64()
-            .or_else(|| b["tbr"].as_f64())
-            .unwrap_or(0.0)
-            .total_cmp(
-                &a["abr"]
-                    .as_f64()
-                    .or_else(|| a["tbr"].as_f64())
-                    .unwrap_or(0.0),
-            )
-    });
-    let formats =
-        std::iter::once("bestaudio/best").chain(hls.first().and_then(|f| f["format_id"].as_str()));
+    let formats = std::iter::once(DEFAULT_FORMAT)
+        .chain(fallback_audio_format(&info, config.max_source_bytes));
     for format in formats {
         let mut command = common.clone();
+        // YouTube HLS can contain raw AAC labeled as MP4. Copy it into an M4A
+        // container so the decoder can keep its existing format allowlist.
+        if format != DEFAULT_FORMAT || info["vcodec"] == "none" {
+            command.extend(["--remux-video", "mp4>m4a/aac>m4a"].map(OsString::from));
+        }
         command.extend(
             [
                 "--format",
@@ -199,44 +225,41 @@ async fn acquire(
                 }
             }
         }?;
-        if !result.success && directory_bytes(dir).await? >= config.max_source_bytes {
+        let bytes = directory_bytes(dir).await?;
+        if bytes > config.max_source_bytes || (!result.success && bytes == config.max_source_bytes)
+        {
             return Err(BackendError::new("SOURCE_TOO_LARGE"));
         }
-        if result.success {
-            let mut entries = tokio::fs::read_dir(dir).await?;
-            let mut found = Vec::new();
-            while let Some(entry) = entries.next_entry().await? {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with("source.")
-                    && !name.ends_with(".part")
-                    && !name.ends_with(".ytdl")
-                    && entry.file_type().await?.is_file()
-                {
-                    found.push(entry.path());
-                }
-            }
-            if directory_bytes(dir).await? > config.max_source_bytes {
-                return Err(BackendError::new("SOURCE_TOO_LARGE"));
-            }
-            if found.len() != 1 {
-                return Err(BackendError::new("YOUTUBE_UNAVAILABLE"));
-            }
-            return Ok(AcquiredMedia {
-                source_path: found.remove(0),
-                title: info["title"]
-                    .as_str()
-                    .map(|s| s.chars().filter(|c| !c.is_control()).take(300).collect()),
-                duration_hint: Some(duration),
-            });
-        }
         let mut entries = tokio::fs::read_dir(dir).await?;
+        let mut sources = Vec::new();
         while let Some(entry) = entries.next_entry().await? {
             if entry.file_type().await?.is_file()
                 && entry.file_name().to_string_lossy().starts_with("source.")
             {
-                tokio::fs::remove_file(entry.path()).await?;
+                sources.push(entry.path());
             }
+        }
+        // A successful exit can still leave only an empty file or a .part-FragN fragment.
+        if let [source] = sources.as_slice() {
+            if result.success
+                && source.file_stem().is_some_and(|s| s == "source")
+                && !matches!(
+                    source.extension().and_then(|s| s.to_str()),
+                    None | Some("" | "part" | "ytdl" | "temp" | "tmp")
+                )
+                && tokio::fs::metadata(source).await?.len() > 0
+            {
+                return Ok(AcquiredMedia {
+                    source_path: source.clone(),
+                    title: info["title"]
+                        .as_str()
+                        .map(|s| s.chars().filter(|c| !c.is_control()).take(300).collect()),
+                    duration_hint: Some(duration),
+                });
+            }
+        }
+        for source in sources {
+            tokio::fs::remove_file(source).await?;
         }
     }
     Err(BackendError::new("YOUTUBE_UNAVAILABLE"))

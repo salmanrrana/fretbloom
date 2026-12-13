@@ -644,6 +644,8 @@ fn analyze_song(
     cancelled: &(dyn Fn() -> bool + Sync),
     progress: &mut dyn FnMut(u64),
 ) -> Result<fretbloom_analysis::AnalysisOutput, AnalysisError> {
+    use fretbloom_analysis::WarningCode::{LowSignal, TuningUncertain};
+
     let mut joined: Option<fretbloom_analysis::AnalysisOutput> = None;
     let chunk_samples = rate as usize * 30;
     for (index, chunk) in mono.chunks(chunk_samples).enumerate() {
@@ -683,14 +685,18 @@ fn analyze_song(
                 .features
                 .frames
                 .extend(next.features.frames.into_iter().filter(|f| f.time > last));
-            for warning in next.result.warnings {
-                if !output
-                    .result
-                    .warnings
-                    .iter()
-                    .any(|existing| existing.code == warning.code)
+            // Low signal describes the entire recording. Tuning, like the
+            // reported offset, describes only the first 30 seconds.
+            let warnings = &mut output.result.warnings;
+            let incoming = next.result.warnings;
+            if !incoming.iter().any(|w| w.code == LowSignal) {
+                warnings.retain(|w| w.code != LowSignal);
+            }
+            for warning in incoming {
+                if !matches!(warning.code, LowSignal | TuningUncertain)
+                    && !warnings.iter().any(|w| w.code == warning.code)
                 {
-                    output.result.warnings.push(warning);
+                    warnings.push(warning);
                 }
             }
         } else {
@@ -702,6 +708,9 @@ fn analyze_song(
     output.features.duration = output.result.duration;
     Ok(output)
 }
+
+#[cfg(test)]
+mod recording_tests;
 
 #[cfg(test)]
 mod song_length_tests {

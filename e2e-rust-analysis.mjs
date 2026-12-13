@@ -78,6 +78,7 @@ try {
   )
   assert.equal((await capabilities.json()).schemaVersion, 1)
   await page.goto(`${base}/songbook`)
+  await page.locator('.import-extras summary').click()
   await page
     .getByLabel('Song title', { exact: true })
     .fill('Rust development phrase')
@@ -86,7 +87,7 @@ try {
     .getByLabel('Upload recording', { exact: true })
     .setInputFiles(recording())
   const started = performance.now()
-  await page.getByRole('button', { name: 'Save song', exact: true }).click()
+  await page.getByRole('button', { name: 'Find chords', exact: true }).click()
   await settled()
   const song = await readSaved()
   assert.equal(song.youtubeId, null)
@@ -202,6 +203,34 @@ try {
     ),
     'No horizontal overflow on mobile',
   )
+  // A recording alone should open a playable chart on a phone.
+  await page.locator('.songbook-back').click()
+  await page.locator('.setlist-add').click()
+  const find = page.getByRole('button', { name: 'Find chords', exact: true })
+  await page
+    .getByLabel('YouTube link')
+    .fill('https://youtube.com/playlist?list=abc')
+  assert.ok(await find.isDisabled())
+  await page
+    .getByLabel('Upload recording', { exact: true })
+    .setInputFiles(recording())
+  await find.click()
+  await settled()
+  const quick = await readSaved()
+  assert.equal(quick.title, 'development-phrase')
+  assert.equal(quick.rawTab, '')
+  const chord = page.locator('.song-chart button:enabled').first()
+  await chord.click()
+  assert.match(await chord.innerText(), /^C\s/)
+  await page.locator('.song-chart button[aria-current="time"]').waitFor()
+  assert.equal(
+    await page.locator('.chord-card.now .chord-name').textContent(),
+    'C',
+  )
+  await page.locator('.songbook-back').click()
+  await page.locator('.songbook-open').filter({ hasText: quick.title }).click()
+  await chord.waitFor()
+
   await page.goto(`${base}/`)
   await page.getByRole('region', { name: 'Tuner', exact: true }).waitFor()
   assert.deepEqual(errors, [])

@@ -77,9 +77,14 @@ pub async fn directory_bytes(dir: &Path) -> Result<u64, BackendError> {
     let mut entries = tokio::fs::read_dir(dir).await?;
     let mut size = 0_u64;
     while let Some(entry) = entries.next_entry().await? {
-        let meta = entry.metadata().await?;
-        // Tools must not create nested directories, symlinks or special files.
-        if !meta.is_file() || entry.file_type().await?.is_symlink() {
+        // yt-dlp renames and removes fragments between read_dir and metadata.
+        let meta = match entry.metadata().await {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        // DirEntry::metadata doesn't follow symlinks. Only regular files count.
+        if !meta.is_file() {
             return Err(BackendError::new("UNSUPPORTED_MEDIA"));
         }
         size = size.saturating_add(meta.len());
